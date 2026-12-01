@@ -123,6 +123,8 @@ static func _hangar(w: World, b: WorldBuilder, p: Vector3) -> void:
 	w.container("military", p + Vector3(10, 0, 8), PI)
 	w.container("ammo_box", p + Vector3(-9, 0, 8), 0.5)
 	w.container("ammo_box", p + Vector3(-7, 0, 8.5), 1.2)
+	# a powered-down Sentinel parked in the bay; wakes up if you get noisy or close
+	w.spawn_monster("mech", p + Vector3(-9, 0.3, 0), 10, {"dormant": true, "leash": 40.0, "name": "Sentinel Unit 03"})
 	var l := b.light(p + Vector3(0, 8.5, 0), Color(1.0, 0.95, 0.8), 18.0, 1.0)
 	w._flicker.append({"l": l, "base": 1.0})
 

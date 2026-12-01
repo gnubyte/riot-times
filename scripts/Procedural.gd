@@ -10,6 +10,8 @@ static var rough_cache := {}
 static var extras := {}
 
 static func _size_for(key: String, size: int) -> int:
+	if (key in TexGen.HIRES or key.begins_with("windows")) and size <= 256:
+		return 512
 	return 256 if (TexGen.has_key(key) or key.begins_with("windows")) and size <= 128 else size
 
 static func tex(key: String, size := 128) -> Texture2D:
@@ -34,12 +36,38 @@ static func tex(key: String, size := 128) -> Texture2D:
 		"water": _water(img, himg)
 		"skin": _skin(img, himg)
 		"chain": _chain(img, himg)
-		"windows":
+		"windows", "windows_emit":
+			# the facade painter is slow in GDScript, so it shares TexGen's disk cache
+			# (bump TexGen.VERSION when _windows changes)
+			var emit := key == "windows_emit"
+			var dir := "user://texcache_v%d" % TexGen.VERSION
+			var base := "%s/%s_%d" % [dir, key, size]
 			var rimg := Image.create(size, size, false, Image.FORMAT_L8)
-			_windows(img, himg, false, rimg)
-			rimg.generate_mipmaps()
-			rough_cache[ck] = ImageTexture.create_from_image(rimg)
-		"windows_emit": _windows(img, himg, true)
+			var cached := FileAccess.file_exists(base + "_a.png") and FileAccess.file_exists(base + "_h.png") and (emit or FileAccess.file_exists(base + "_r.png"))
+			var ok := false
+			if cached:
+				var ca := Image.load_from_file(base + "_a.png")
+				var ch := Image.load_from_file(base + "_h.png")
+				var cr: Image = null if emit else Image.load_from_file(base + "_r.png")
+				if ca != null and ch != null and (emit or cr != null):
+					ca.convert(Image.FORMAT_RGB8)
+					ch.convert(Image.FORMAT_L8)
+					img = ca
+					himg = ch
+					if not emit:
+						cr.convert(Image.FORMAT_L8)
+						rimg = cr
+					ok = true
+			if not ok:
+				_windows(img, himg, emit, null if emit else rimg)
+				DirAccess.make_dir_recursive_absolute(dir)
+				img.save_png(base + "_a.png")
+				himg.save_png(base + "_h.png")
+				if not emit:
+					rimg.save_png(base + "_r.png")
+			if not emit:
+				rimg.generate_mipmaps()
+				rough_cache[ck] = ImageTexture.create_from_image(rimg)
 		_: _dust(img, himg)
 	img.generate_mipmaps()
 	var t := ImageTexture.create_from_image(img)
@@ -62,7 +90,7 @@ static func normal_tex(key: String, size := 128) -> Texture2D:
 	if himg == null:
 		return null
 	var nm := himg.duplicate()
-	nm.bump_map_to_normal_map(3.0 if size >= 256 else 1.8)
+	nm.bump_map_to_normal_map(6.0 if size >= 512 else (3.0 if size >= 256 else 1.8))
 	nm.generate_mipmaps()
 	var t := ImageTexture.create_from_image(nm)
 	normal_cache[ck] = t
@@ -348,76 +376,161 @@ static func _tile(img: Image, hi: Image) -> void:
 			img.set_pixel(x, y, Color(g, g * 0.98, g * 0.95))
 			hi.set_pixel(x, y, Color(0.15 if grout else 0.6 + n * 0.2, 0, 0, 1))
 
-# Office facade: concrete spandrels with rain streaks, mullions, sky-reflecting glass,
-# broken / boarded panes. Also writes a roughness image (glass smooth, concrete rough).
+# Tower facade (8 x 4 bays per tile): stained concrete spandrels with rust weeping from
+# every sill, dark mullions, and bays in every state of ruin - grimy glass that only
+# mirrors the haze, blown-out black holes with teeth of glass left in the frame, boards,
+# gutted and soot-black burn-outs, flapping plastic sheeting, and a few with curtains
+# (the only ones that light up at night). Writes albedo, height and roughness.
 static func _windows(img: Image, hi: Image, emit: bool, rough: Image = null) -> void:
 	var s := img.get_width()
-	var cw := s / 4
-	var ch := s / 2
+	var cols := 8
+	var rows := 4
+	var cw := s / cols
+	var ch := s / rows
 	var band := int(ch * 0.3)
+	var px := maxi(1, s / 256)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 1234
 	var state := {}
-	for wy in s / ch + 1:
-		for wx in s / cw + 1:
+	for wy in rows:
+		for wx in cols:
 			var r := rng.randf()
-			state[Vector2i(wx, wy)] = 3 if r < 0.06 else (2 if r < 0.16 else (1 if r < 0.2 else 0))  # 3 boarded, 2 broken, 1 lit-at-night
-	var fn := FastNoiseLite.new()
-	fn.frequency = 0.05
-	fn.seed = 77
+			# 0 dirty glass, 1 curtained (lit at night), 2 blown out, 3 boarded, 4 burnt out, 5 sheeted
+			state[Vector2i(wx, wy)] = 2 if r < 0.26 else (3 if r < 0.37 else (4 if r < 0.46 else (5 if r < 0.52 else (1 if r < 0.6 else 0))))
+	var nz := TexGen._layer(s, 701, 0.03, "fbm", 4)
+	var streak := TexGen._layer(s, 703, 0.05, "fbm", 3, Vector2(3.0, 0.12))
+	var grime := TexGen._layer(s, 705, 0.008, "fbm", 3)
+	var cracks := TexGen._layer(s, 707, 0.02, "ridged", 3)
+	var jag := TexGen._layer(s, 709, 0.12, "fbm", 2)
+	var rgb := PackedByteArray()
+	rgb.resize(s * s * 3)
+	var hb := PackedByteArray()
+	hb.resize(s * s)
+	var rb := PackedByteArray()
+	rb.resize(s * s)
+	var gh := ch - band
 	for y in s:
+		var ly := y % ch
 		for x in s:
+			var i := y * s + x
 			var lx := x % cw
-			var ly := y % ch
-			var cellk := Vector2i(x / cw, y / ch)
-			var st: int = state[cellk]
-			var spandrel := ly >= ch - band
-			var mull := lx < 3 or absi(lx - cw / 2) < 1 or ly < 3 or absi(ly - (ch - band) / 2) < 1
-			var n := fn.get_noise_2d(x * 1.0, y * 3.0) * 0.5 + 0.5
-			var streak := clampf(fn.get_noise_2d(x * 9.0, y * 0.15) * 0.8, 0.0, 1.0)
-			if emit:
-				var on := st == 1 and not spandrel and not mull
-				var e := (0.8 + n * 0.4) if on else 0.0
-				img.set_pixel(x, y, Color(e, e * 0.82, e * 0.55))
-				hi.set_pixel(x, y, Color(0.5, 0, 0, 1))
-				continue
-			var col: Color
+			var st: int = state[Vector2i(x / cw, y / ch)]
+			var n := nz[i] / 255.0
+			var sk := clampf((streak[i] / 255.0 - 0.5) * 2.6, 0.0, 1.0)
+			var gm := grime[i] / 255.0
+			var spandrel := ly >= gh
+			var fw := 3 * px
+			var mull := lx < fw or absi(lx - cw / 2) < px or ly < fw or absi(ly - gh / 2) < px
+			var r := 0.0
+			var g := 0.0
+			var b := 0.0
 			var h := 0.5
 			var rg := 0.85
-			if spandrel:
-				var c := 0.5 + n * 0.12 - streak * 0.18
-				if ly == ch - band:
-					c *= 0.6
-				col = Color(c, c * 0.97, c * 0.92)
-				h = 0.8 - streak * 0.1
+			if emit:
+				if st == 1 and not spandrel and not mull:
+					var e := 0.75 + n * 0.45
+					r = e
+					g = e * 0.78
+					b = e * 0.5
+			elif spandrel:
+				# rust and grime weeping from the sill, heaviest right under it
+				var under := 1.0 - float(ly - gh) / float(band)
+				var drip := sk * (0.45 + under * 0.55) * (1.0 if lx > fw and lx < cw - fw else 0.4)
+				var c := 0.5 + (n - 0.5) * 0.14 - drip * 0.22 - clampf((gm - 0.55) * 0.6, 0.0, 0.15)
+				if ly < gh + 2 * px:
+					c *= 0.55
+				r = c * (1.0 + drip * 0.18)
+				g = c * (0.97 - drip * 0.04)
+				b = c * (0.9 - drip * 0.16)
+				h = 0.8 - drip * 0.1
 			elif mull:
-				var c2 := 0.22 + n * 0.05
-				col = Color(c2, c2, c2 * 1.05)
+				var c2 := 0.17 + n * 0.06
+				var rs := clampf((gm - 0.6) * 3.0, 0.0, 1.0)
+				r = c2 * (1.0 + rs * 0.7)
+				g = c2 * (1.0 + rs * 0.15)
+				b = c2 * (1.04 - rs * 0.3)
 				h = 0.7
-				rg = 0.45
-			elif st == 3:
-				var plank := (ly / 5) % 2
-				var c3 := 0.36 + plank * 0.06 + n * 0.08
-				col = Color(c3, c3 * 0.78, c3 * 0.55)
-				h = 0.6 + plank * 0.05
-				rg = 0.9
-			elif st == 2:
-				var crack := absf(float(lx) - float(ly) * 0.6 - cw * 0.3) < 1.2 or absf(float(lx) + float(ly) * 0.5 - cw * 0.7) < 1.0
-				var c4 := 0.035 + n * 0.03
-				col = Color(c4, c4, c4 * 1.1) if not crack else Color(0.45, 0.5, 0.55)
-				h = 0.3
-				rg = 0.6
+				rg = 0.5
 			else:
-				var t := float(ly) / float(ch - band)
-				var sheen := clampf(1.0 - absf(float(lx) - t * cw * 0.8 - cw * 0.15) / (cw * 0.22), 0.0, 1.0)
-				var g := lerpf(0.62, 0.2, t) + sheen * 0.18 + n * 0.05 - streak * 0.06
-				col = Color(g * 0.74, g * 0.88, g * 1.05)
-				h = 0.4
-				rg = 0.06 + streak * 0.2
-			img.set_pixel(x, y, col)
-			hi.set_pixel(x, y, Color(h, 0, 0, 1))
-			if rough != null:
-				rough.set_pixel(x, y, Color(rg, 0, 0, 1))
+				var t := float(ly) / float(gh)
+				# distance into the opening from its frame, for shards and soot
+				var ed := mini(mini(lx - fw, cw - fw - lx), mini(ly - fw, gh - ly))
+				match st:
+					2:
+						# blown out: a black room behind, teeth of glass left in the frame
+						var teeth := 3.0 * px + jag[i] / 255.0 * 12.0 * px
+						if ed < teeth:
+							var gv := 0.28 + n * 0.12
+							r = gv * 0.9
+							g = gv * 0.95
+							b = gv * 0.88
+							rg = 0.1
+						else:
+							var c4 := 0.025 + n * 0.025 + (1.0 - t) * 0.012
+							r = c4
+							g = c4 * 0.95
+							b = c4 * 0.9
+							rg = 0.9
+						h = 0.25
+					3:
+						# boards nailed across, daylight in the gaps
+						var pl := (ly / (7 * px)) % 6
+						var gap := ly % (7 * px) < px
+						var c3 := (0.34 + float((pl * 37 + x / cw * 11) % 7) * 0.025 + n * 0.08) * (0.25 if gap else 1.0)
+						r = c3
+						g = c3 * 0.8
+						b = c3 * 0.6
+						h = 0.45 if gap else 0.65
+						rg = 0.92
+					4:
+						# gutted by fire: black, the frame charred, soot licking up the glass line
+						var c5 := 0.018 + n * 0.02
+						r = c5
+						g = c5
+						b = c5
+						h = 0.2
+						rg = 0.95
+					5:
+						# plastic sheeting stapled over the hole, sagging in folds, part torn away
+						var fold := sin(float(lx) * 0.35 / px + n * 5.0) * 0.5 + 0.5
+						var torn := jag[i] / 255.0 > 0.62 and t > 0.55
+						var c6 := 0.36 + fold * 0.14 - gm * 0.08
+						if torn:
+							c6 = 0.03
+						r = c6 * 0.9
+						g = c6 * 0.96
+						b = c6
+						h = 0.45 + fold * 0.1
+						rg = 0.4
+					_:
+						# grimy glass: a dull reflection of the haze, filth caked at the bottom
+						var sheen := clampf(1.0 - absf(float(lx) - t * cw * 0.8 - cw * 0.15) / (cw * 0.25), 0.0, 1.0)
+						var gv2 := lerpf(0.42, 0.16, t) + sheen * 0.1 + (n - 0.5) * 0.08
+						var dirt := clampf((t - 0.55) * 2.2, 0.0, 1.0) * (0.5 + gm * 0.5) + clampf((gm - 0.62) * 2.0, 0.0, 0.5)
+						r = lerpf(gv2 * 0.9, 0.3, dirt * 0.6)
+						g = lerpf(gv2 * 0.95, 0.27, dirt * 0.6)
+						b = lerpf(gv2 * 0.84, 0.21, dirt * 0.6)
+						if st == 1:
+							# curtains drawn behind the glass
+							var cf := sin(float(lx) * 0.5 / px) * 0.5 + 0.5
+							r = lerpf(r, 0.36 + cf * 0.1, 0.7)
+							g = lerpf(g, 0.3 + cf * 0.08, 0.7)
+							b = lerpf(b, 0.22 + cf * 0.05, 0.7)
+						var ck := clampf((cracks[i] / 255.0 - 0.9) * 10.0, 0.0, 1.0)
+						r = lerpf(r, 0.55, ck * 0.6)
+						g = lerpf(g, 0.57, ck * 0.6)
+						b = lerpf(b, 0.55, ck * 0.6)
+						h = 0.4
+						rg = 0.08 + dirt * 0.5 + sk * 0.1
+			rgb[i * 3] = clampi(int(r * 255.0), 0, 255)
+			rgb[i * 3 + 1] = clampi(int(g * 255.0), 0, 255)
+			rgb[i * 3 + 2] = clampi(int(b * 255.0), 0, 255)
+			hb[i] = clampi(int(h * 255.0), 0, 255)
+			rb[i] = clampi(int(rg * 255.0), 0, 255)
+	img.set_data(s, s, false, Image.FORMAT_RGB8, rgb)
+	hi.set_data(s, s, false, Image.FORMAT_L8, hb)
+	if rough != null:
+		rough.set_data(s, s, false, Image.FORMAT_L8, rb)
 
 static func _brick(img: Image, hi: Image) -> void:
 	var s := img.get_width()

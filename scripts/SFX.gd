@@ -1,5 +1,8 @@
 extends Node
-# Procedural audio — every sound is synthesized at load, no assets.
+# Game audio. Recorded-style samples live in res://audio/sfx (generated with ElevenLabs from the
+# prompts in tools/sfx_prompts.json by tools/gen_sfx.py); several takes of one sound (name.wav,
+# name_2.wav, ...) play at random. Any sound without a sample falls back to the synthesizer below,
+# so the game never goes silent.
 # 2D pool for the player/UI, 3D pool for the world, crossfaded ambience loops,
 # and a dedicated engine loop for vehicles.
 
@@ -24,12 +27,25 @@ const ALL := ["shot_pistol", "shot_revolver", "shot_smg", "shot_ar", "shot_shotg
 	"brute_roar", "scream", "bloater_pop", "goliath_roar", "slam", "gaunt_shriek", "gaunt_click",
 	"wolf_howl", "wolf_snarl", "vamp_hiss", "blink", "raider_shout", "boar_grunt", "explosion",
 	"fire", "beep", "glass", "horde", "bell", "horn", "crash", "splash", "reel", "bite", "sizzle",
-	"open", "legendary", "whoosh", "thunk"]
+	"open", "legendary", "whoosh", "thunk", "rack", "cyl_open", "cyl_close", "casings", "cover_open",
+	"cover_close", "bow_draw", "bow_latch", "pump_back", "pump_fwd", "bolt_up", "bolt_back", "bolt_fwd", "bolt_down",
+	"psycho_laugh", "mech_step", "mech_servo", "freeze_crack", "eye_beam", "rocket"]
 const LOOPS := ["amb_day", "amb_night", "amb_mall", "amb_lab", "engine"]
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_rng.seed = 4242
+	# recorded-style samples have real transients: a limiter on the master bus keeps stacked
+	# gunfire and explosions loud without clipping the output
+	var has_limiter := false
+	for i in AudioServer.get_bus_effect_count(0):
+		if AudioServer.get_bus_effect(0, i) is AudioEffectHardLimiter:
+			has_limiter = true
+	if not has_limiter:
+		var lim := AudioEffectHardLimiter.new()
+		lim.ceiling_db = -0.5
+		lim.pre_gain_db = 0.0
+		AudioServer.add_bus_effect(0, lim)
 	for i in 16:
 		var p := AudioStreamPlayer.new()
 		p.bus = "Master"
@@ -125,10 +141,51 @@ func engine_loop(on: bool, host: Node3D = null, pitch := 1.0, vol_db := -6.0) ->
 	elif engine_player != null and is_instance_valid(engine_player):
 		engine_player.stop()
 
-# ---------- synthesis ----------
-func _gen(sname: String) -> AudioStreamWAV:
+const SAMPLE_DIR := "res://audio/sfx/"
+
+func _gen(sname: String) -> AudioStream:
 	if cache.has(sname):
 		return cache[sname]
+	var st: AudioStream = _load_sample(sname)
+	if st == null:
+		st = _synth(sname)
+	cache[sname] = st
+	return st
+
+func _load_sample(sname: String) -> AudioStream:
+	var path := SAMPLE_DIR + sname + ".wav"
+	if not ResourceLoader.exists(path):
+		return null
+	var takes: Array[AudioStream] = []
+	var first := load(path) as AudioStream
+	if first == null:
+		return null
+	takes.append(first)
+	var i := 2
+	while ResourceLoader.exists("%s%s_%d.wav" % [SAMPLE_DIR, sname, i]):
+		var t := load("%s%s_%d.wav" % [SAMPLE_DIR, sname, i]) as AudioStream
+		if t != null:
+			takes.append(t)
+		i += 1
+	if sname in LOOPS:
+		for t in takes:
+			var w := t as AudioStreamWAV
+			if w != null:
+				w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+				w.loop_begin = 0
+				w.loop_end = int(round(w.get_length() * w.mix_rate))
+	if takes.size() == 1:
+		return takes[0]
+	var r := AudioStreamRandomizer.new()
+	r.random_pitch = 1.0
+	r.random_volume_offset_db = 0.0
+	r.playback_mode = AudioStreamRandomizer.PLAYBACK_RANDOM_NO_REPEATS
+	for t in takes:
+		r.add_stream(-1, t)
+	return r
+
+# ---------- synthesis ----------
+func _synth(sname: String) -> AudioStreamWAV:
 	var f := AudioStreamWAV.new()
 	f.format = AudioStreamWAV.FORMAT_16_BITS
 	f.mix_rate = RATE
@@ -153,6 +210,20 @@ func _gen(sname: String) -> AudioStreamWAV:
 		"pump": s = _concat([_scrape(0.09, 0.4), _silence(0.05), _metal_clack(0.1, 1200.0, 700.0, true)])
 		"shell_in": s = _metal_clack(0.08, 2200.0, 1100.0, true)
 		"equip": s = _concat([_scrape(0.12, 0.25), _metal_clack(0.07, 2000.0, 1400.0)])
+		"rack": s = _concat([_metal_clack(0.06, 1500.0, 2600.0, true), _scrape(0.05, 0.25), _silence(0.04), _metal_clack(0.09, 1900.0, 1100.0)])
+		"cyl_open": s = _concat([_click(0.025, 2800.0), _metal_clack(0.08, 2300.0, 1500.0)])
+		"cyl_close": s = _concat([_metal_clack(0.05, 1700.0, 2900.0, true), _click(0.03, 3400.0)])
+		"casings": s = _concat([_ping(3600.0, 0.05), _silence(0.03), _ping(4100.0, 0.04), _ping(3300.0, 0.05), _silence(0.05), _ping(3900.0, 0.06), _silence(0.02), _ping(3000.0, 0.08)])
+		"cover_open": s = _concat([_click(0.03, 2100.0), _metal_clack(0.1, 1100.0, 700.0)])
+		"cover_close": s = _concat([_metal_clack(0.08, 900.0, 1900.0, true), _thud(140.0, 0.08, 0.5, 0.5)])
+		"bow_draw": s = _concat([_scrape(0.22, 0.22), _scrape(0.16, 0.32)])
+		"bow_latch": s = _concat([_metal_clack(0.05, 2400.0, 3000.0, true), _click(0.03, 2600.0)])
+		"pump_back": s = _concat([_scrape(0.08, 0.4), _metal_clack(0.06, 1500.0, 900.0)])
+		"pump_fwd": s = _concat([_scrape(0.04, 0.25), _metal_clack(0.09, 1200.0, 700.0, true)])
+		"bolt_up": s = _click(0.03, 2600.0)
+		"bolt_back": s = _concat([_scrape(0.05, 0.3), _metal_clack(0.08, 1300.0, 2200.0, true)])
+		"bolt_fwd": s = _concat([_scrape(0.04, 0.3), _metal_clack(0.09, 1700.0, 900.0)])
+		"bolt_down": s = _concat([_click(0.025, 2200.0), _metal_clack(0.04, 1900.0, 1400.0)])
 		"hit_flesh": s = _thud(110.0, 0.16, 0.9, 0.5)
 		"hit_metal": s = _ping(2600.0, 0.18)
 		"hit_dirt": s = _thud(70.0, 0.12, 0.5, 0.8)
@@ -218,6 +289,12 @@ func _gen(sname: String) -> AudioStreamWAV:
 		"amb_mall": s = _hum(4.0, 0.16)
 		"amb_lab": s = _drone(4.0)
 		"engine": s = _engine()
+		"psycho_laugh": s = _concat([_vowel(0.11, 330.0, [900.0, 1900.0], 1.0, 0.4, 0.45), _silence(0.04), _vowel(0.1, 360.0, [950.0, 2000.0], 1.0, 0.4, 0.45), _silence(0.04), _vowel(0.1, 400.0, [1000.0, 2100.0], 1.0, 0.4, 0.45), _silence(0.04), _vowel(0.16, 450.0, [1050.0, 2300.0], 1.0, 0.4, 0.5)])
+		"mech_step": s = _concat([_thud(30.0, 0.5, 1.0, 0.5), _metal_clack(0.1, 650.0, 380.0)])
+		"mech_servo": s = _concat([_metal_clack(0.08, 1100.0, 500.0, true), _scrape(0.35, 0.22), _metal_clack(0.06, 900.0, 700.0)])
+		"freeze_crack": s = _concat([_glass(), _ping(3300.0, 0.25)])
+		"eye_beam": s = _concat([_ding(2100.0, 0.18), _hiss(0.45)])
+		"rocket": s = _whoosh(0.7, 0.02)
 		_: s = _click(0.05, 2500.0)
 	f.data = _encode(s)
 	if sname in LOOPS:
@@ -226,7 +303,6 @@ func _gen(sname: String) -> AudioStreamWAV:
 		f.loop_end = s.size()
 	else:
 		f.loop_mode = AudioStreamWAV.LOOP_DISABLED
-	cache[sname] = f
 	return f
 
 func _encode(samples: PackedFloat32Array) -> PackedByteArray:

@@ -1,6 +1,6 @@
 extends Node3D
 # Ray-stepped projectiles with gravity: crossbow bolts (recoverable), Goliath's
-# thrown debris. Hits monsters, the player, vehicles or sticks into the world.
+# thrown debris, Sentinel mech rockets (explode on contact). Hits monsters, the player, vehicles or sticks into the world.
 
 class_name Projectile
 
@@ -19,14 +19,37 @@ func setup(k: String, pos: Vector3, v: Vector3, inf: Dictionary) -> void:
 	info = inf
 	if kind == "rock":
 		gravity = 14.0
+	elif kind == "rocket":
+		gravity = 1.5
+		life = 4.0
 
 func _ready() -> void:
 	_mesh = Node3D.new()
 	add_child(_mesh)
 	if kind == "bolt":
-		Viewmodels.cyl(_mesh, 0.006, 0.5, Vector3.ZERO, Viewmodels.mat("shaft", Color(0.3, 0.3, 0.3), 0.6, 0.4))
-		Viewmodels.cyl(_mesh, 0.012, 0.04, Vector3(0, 0, -0.27), Viewmodels.mat("steel", Color(0.16, 0.165, 0.18), 0.85, 0.38), true, 0.0)
-		Viewmodels.box(_mesh, Vector3(0.002, 0.03, 0.06), Vector3(0, 0.0, 0.22), Viewmodels.mat("fletch", Color(0.8, 0.2, 0.15), 0.0, 0.8))
+		var b := Viewmodels.world_bolt()
+		b.scale = Vector3.ONE * 1.25
+		_mesh.add_child(b)
+	elif kind == "rocket":
+		Viewmodels.cyl(_mesh, 0.06, 0.55, Vector3.ZERO, Viewmodels.mat("rocket_body", Color(0.55, 0.57, 0.6), 0.6, 0.45))
+		Viewmodels.cyl(_mesh, 0.062, 0.1, Vector3(0, 0, -0.3), Viewmodels.mat("rocket_tip", Color(0.85, 0.35, 0.1), 0.2, 0.6))
+		var flame := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.09
+		sm.height = 0.3
+		flame.mesh = sm
+		var fm := StandardMaterial3D.new()
+		fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fm.albedo_color = Color(1.0, 0.7, 0.3)
+		flame.material_override = fm
+		flame.position = Vector3(0, 0, 0.36)
+		_mesh.add_child(flame)
+		var l := OmniLight3D.new()
+		l.light_color = Color(1.0, 0.6, 0.25)
+		l.omni_range = 4.0
+		l.light_energy = 1.5
+		l.position = Vector3(0, 0, 0.4)
+		_mesh.add_child(l)
 	else:
 		var mi := Viewmodels.box(_mesh, Vector3(0.7, 0.55, 0.6), Vector3.ZERO, Viewmodels.mat("rubble", Color(0.45, 0.43, 0.4), 0.0, 0.9))
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
@@ -45,11 +68,13 @@ func _physics_process(delta: float) -> void:
 	vel.y -= gravity * delta
 	var from := global_position
 	var to := from + vel * delta
-	var mask := 1 | 2 | 4 | 32
+	var mask := 1 | 2 | 4 | 32 | 128
 	if kind == "rock":
 		mask = 1 | 2 | 32 | 64
+	elif kind == "rocket":
+		mask = 1 | 2 | 4 | 32 | 64
 	var q := PhysicsRayQueryParameters3D.create(from, to, mask)
-	if owner_node is CollisionObject3D:
+	if is_instance_valid(owner_node) and owner_node is CollisionObject3D:
 		q.exclude = [(owner_node as CollisionObject3D).get_rid()]
 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
 	if hit.is_empty():
@@ -60,6 +85,10 @@ func _physics_process(delta: float) -> void:
 		return
 	var col: Object = hit.collider
 	var dir := vel.normalized()
+	if kind == "rocket":
+		Combat.explode(hit.position + hit.normal * 0.2, 3.5, float(info.get("dmg", 50.0)), owner_node if is_instance_valid(owner_node) else null)
+		queue_free()
+		return
 	if kind == "rock":
 		if col is Player:
 			GameData.take_damage(float(info.get("dmg", 40.0)), "flying debris", from)
@@ -79,6 +108,8 @@ func _physics_process(delta: float) -> void:
 		SFX.play_3d("hit_flesh", hit.position, -6.0, 1.0, 20.0)
 		queue_free()
 		return
+	if col is Breakable:
+		(col as Breakable).take_hit(info)
 	Combat.impact(hit.position, hit.normal, Combat.surface_of(col))
 	# stuck bolts can be pulled back out
 	if randf() < 0.7 and col is StaticBody3D:

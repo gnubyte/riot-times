@@ -17,17 +17,18 @@ static func build(w: World, b: WorldBuilder) -> void:
 	_stores(w, b)
 	_atrium(w, b)
 	_sublevel(w, b)
-	_ring_towers(w, b)
-	_office_ruin(w, b, Vector3(-70, 0, -45))
-	_garage(w, b, Vector3(40, 0, -24))
-	_blocks(w, b)
-	_streets(w, b)
+	_office_ruin(w, b, Vector3(-75, 0, -50))
+	_garage(w, b, Vector3(57, 0, -70))
+	CityBlocks.build(w, b)
 	_residents(w)
 	w.add_poi("plaza", "DOWNTOWN PLAZA", World.PLAZA, 40.0, 150)
 	w.add_poi("mall", "GALLERIA UNDER", Vector3(0, Y, -80), 30.0, 250)
 	w.add_poi("sublevel", "SERVICE LEVEL", Vector3(0, SUB, -115), 25.0, 300)
-	w.add_poi("meridian", "MERIDIAN TOWER", Vector3(-70, 12, -45), 18.0, 150)
-	w.add_poi("garage", "PLAZA PARKING", Vector3(58, 4, -4), 20.0, 100)
+	w.add_poi("meridian", "MERIDIAN TOWER", Vector3(-75, 12, -50), 18.0, 150)
+	w.add_poi("garage", "PLAZA PARKING", Vector3(75, 4, -50), 20.0, 100)
+	w.add_poi("lucerne", "HOTEL LUCERNE", Vector3(-25, 8, 2.5), 18.0, 120)
+	w.add_poi("mercy", "MERCY GENERAL", Vector3(125, 6, 2.5), 18.0, 120)
+	w.add_poi("precinct", "PRECINCT 9", Vector3(-75, 4, 43), 16.0, 120)
 
 # ---------------- plaza (the roof of the mall) ----------------
 static func _plaza(w: World, b: WorldBuilder) -> void:
@@ -56,7 +57,7 @@ static func _plaza(w: World, b: WorldBuilder) -> void:
 	# grand stair entrance with canopy and neon
 	b.ramp(Vector3(0, Y, -58), Vector3(0, 0.0, -34), 12.6, "concrete", true, Color(0.75, 0.74, 0.72))
 	for x in [-6.5, 6.5]:
-		b.box(Vector3(0.5, 13.2, 28.0), Vector3(x, Y + 6.6 - 0.6, -46.0), "tile", Vector3.ZERO, true, Color(0.55, 0.6, 0.65))
+		b.box(Vector3(0.5, 13.2, 28.0), Vector3(x, Y + 6.6 - 0.6, -46.0), "tile", Vector3.ZERO, true, Color(0.62, 0.56, 0.47))
 		b.box(Vector3(0.4, 1.1, 28.0), Vector3(x, 0.55, -46.0), "metal", Vector3.ZERO, true, rail)
 	for x in [-6.2, 6.2]:
 		b.box(Vector3(0.25, 4.0, 0.25), Vector3(x, 2.0, -33.0), "metal", Vector3.ZERO, true, rail)
@@ -90,6 +91,7 @@ static func _plaza(w: World, b: WorldBuilder) -> void:
 	sign.font_size = 46
 	sign.outline_size = 8
 	sign.modulate = Color(1.0, 0.85, 0.2)
+	sign.shaded = true
 	sign.position = cp + Vector3(-2, 1.6, -4.3)
 	sign.rotation.y = PI
 	w.add_child(sign)
@@ -123,17 +125,19 @@ static func _mall_shell(w: World, b: WorldBuilder) -> void:
 	b.box(Vector3(53.5, 0.4, 20), Vector3(-33.25, cy, -50), "concrete", Vector3.ZERO, true, ct)
 	b.box(Vector3(53.5, 0.4, 20), Vector3(33.25, cy, -50), "concrete", Vector3.ZERO, true, ct)
 	# outer walls
-	var wt := Color(0.62, 0.6, 0.66)
-	b.wall(Vector3(-60, Y, -120), Vector3(60, Y, -120), 6.0, 0.6, "tile", wt)
-	b.wall(Vector3(-60, Y, -40), Vector3(60, Y, -40), 6.0, 0.6, "tile", wt, [[60.0, 13.0]])
-	b.wall(Vector3(-60, Y, -120), Vector3(-60, Y, -40), 6.0, 0.6, "tile", wt)
-	b.wall(Vector3(60, Y, -120), Vector3(60, Y, -40), 6.0, 0.6, "tile", wt)
+	var wt := Color(0.62, 0.6, 0.6)
+	b.wall(Vector3(-60, Y, -120), Vector3(60, Y, -120), 6.0, 0.6, "concrete", wt)
+	b.wall(Vector3(-60, Y, -40), Vector3(60, Y, -40), 6.0, 0.6, "concrete", wt, [[60.0, 13.0]])
+	b.wall(Vector3(-60, Y, -120), Vector3(-60, Y, -40), 6.0, 0.6, "concrete", wt)
+	b.wall(Vector3(60, Y, -120), Vector3(60, Y, -40), 6.0, 0.6, "concrete", wt)
 	# atrium upper gallery walls (ceiling to plaza slab)
 	var ah := -0.6 - CEIL
 	for z in [-95.0, -65.0]:
-		b.box(Vector3(30, ah, 0.5), Vector3(0, CEIL + ah * 0.5, z), "tile", Vector3.ZERO, true, Color(0.7, 0.68, 0.74))
+		b.box(Vector3(30, ah, 0.5), Vector3(0, CEIL + ah * 0.5, z), "plaster", Vector3.ZERO, true, Color(0.66, 0.62, 0.6))
+		b.box(Vector3(30, 0.5, 0.62), Vector3(0, CEIL + 1.25, z), "metal", Vector3.ZERO, false, Color(0.2, 0.19, 0.2))
 	for x in [-15.0, 15.0]:
-		b.box(Vector3(0.5, ah, 30), Vector3(x, CEIL + ah * 0.5, -80), "tile", Vector3.ZERO, true, Color(0.7, 0.68, 0.74))
+		b.box(Vector3(0.5, ah, 30), Vector3(x, CEIL + ah * 0.5, -80), "plaster", Vector3.ZERO, true, Color(0.66, 0.62, 0.6))
+		b.box(Vector3(0.62, 0.5, 30), Vector3(x, CEIL + 1.25, -80), "metal", Vector3.ZERO, false, Color(0.2, 0.19, 0.2))
 	# gallery balcony ring with neon trim
 	for z in [-94.0, -66.0]:
 		b.box(Vector3(28, 0.3, 2.0), Vector3(0, CEIL + 0.8, z + (1.0 if z < -80.0 else -1.0)), "tile", Vector3.ZERO, true, Color(0.75, 0.72, 0.78))
@@ -151,11 +155,33 @@ static func _mall_shell(w: World, b: WorldBuilder) -> void:
 		b.box(Vector3(0.2 if absf(p.x) > 50.0 else 1.2, 0.4, 1.2 if absf(p.x) > 50.0 else 0.2), p, "neon_green", Vector3.ZERO, false)
 
 # ---------------- stores ----------------
+# A row of shop fronts: plaster piers, a dark metal signage band across the top, and in
+# each opening an aluminium frame (posts, transom) with the doors in the middle long gone
+# and the side panes cracked glass over a low bulkhead.
 static func _storefront(b: WorldBuilder, z: float, x0: float, x1: float, centers: Array) -> void:
 	var openings := []
 	for cx in centers:
 		openings.append([float(cx) - x0, 8.0, 4.2])
-	b.wall(Vector3(x0, Y, z), Vector3(x1, Y, z), 6.0, 0.5, "tile", Color(0.55, 0.55, 0.62), openings)
+	b.wall(Vector3(x0, Y, z), Vector3(x1, Y, z), 6.0, 0.5, "plaster", Color(0.5, 0.47, 0.46), openings)
+	var out := -1.0 if z > -80.0 else 1.0       # the concourse side
+	b.box(Vector3(x1 - x0, 1.5, 0.12), Vector3((x0 + x1) * 0.5, Y + 5.1, z + out * 0.31), "metal", Vector3.ZERO, false, Color(0.17, 0.16, 0.17))
+	b.box(Vector3(x1 - x0, 0.1, 0.3), Vector3((x0 + x1) * 0.5, Y + 4.32, z + out * 0.35), "metal", Vector3.ZERO, false, Color(0.32, 0.31, 0.3))
+	var frame := Color(0.42, 0.42, 0.44)
+	for cx in centers:
+		var x := float(cx)
+		for k in [-4.0, -2.0, 2.0, 4.0]:
+			b.box(Vector3(0.14, 4.2, 0.18), Vector3(x + k - signf(k) * 0.07, Y + 2.1, z), "metal", Vector3.ZERO, true, frame)
+		b.box(Vector3(8.0, 0.16, 0.2), Vector3(x, Y + 4.12, z), "metal", Vector3.ZERO, false, frame)
+		b.box(Vector3(8.0, 0.1, 0.2), Vector3(x, Y + 3.3, z), "metal", Vector3.ZERO, false, frame)
+		for sd in [-3.0, 3.0]:
+			b.box(Vector3(1.86, 0.55, 0.3), Vector3(x + sd, Y + 0.28, z), "metal", Vector3.ZERO, true, Color(0.25, 0.24, 0.25))
+			if rng.randf() < 0.7:
+				b.breakable("glass", Vector3(1.8, 2.7, 0.04), Transform3D(Basis(), Vector3(x + sd, Y + 1.92, z)), "glass_tint", Color(0.5, 0.56, 0.55))
+			else:
+				# smashed: a jagged stub left in the frame, shards on the floor
+				b.box(Vector3(1.8, 0.5, 0.03), Vector3(x + sd, Y + 0.8, z), "glass", Vector3(0, 0, rng.randf_range(-0.2, 0.2)), false)
+				for q in 3:
+					b.box(Vector3(rng.randf_range(0.2, 0.5), 0.02, rng.randf_range(0.15, 0.4)), Vector3(x + sd + rng.randf_range(-0.8, 0.8), Y + 0.02, z + out * rng.randf_range(0.4, 1.6)), "glass", Vector3(0, rng.randf() * PI, 0), false)
 
 static func _stores(w: World, b: WorldBuilder) -> void:
 	var zt := Color(0.6, 0.6, 0.66)
@@ -171,18 +197,18 @@ static func _stores(w: World, b: WorldBuilder) -> void:
 		b.wall(Vector3(x, Y, -120), Vector3(x, Y, -87), 6.0, 0.4, "plaster", zt)
 	# concourse side walls of the inner stores (with side doors)
 	for x in [-15.0, 15.0]:
-		b.wall(Vector3(x, Y, -65), Vector3(x, Y, -40), 6.0, 0.5, "tile", Color(0.58, 0.56, 0.64), [[12.0, 4.0, 3.2]])
-		b.wall(Vector3(x, Y, -120), Vector3(x, Y, -95), 6.0, 0.5, "tile", Color(0.58, 0.56, 0.64), [[13.0, 4.0, 3.2]])
+		b.wall(Vector3(x, Y, -65), Vector3(x, Y, -40), 6.0, 0.5, "plaster", Color(0.52, 0.49, 0.48), [[12.0, 4.0, 3.2]])
+		b.wall(Vector3(x, Y, -120), Vector3(x, Y, -95), 6.0, 0.5, "plaster", Color(0.52, 0.49, 0.48), [[13.0, 4.0, 3.2]])
 	# signs (south stores face -Z, north stores face +Z)
-	b.neon_text("RX PLUS", Vector3(-52.5, Y + 5.1, -73.35), PI, "green", 110)
-	b.neon_text("THREADZ", Vector3(-37.5, Y + 5.1, -73.35), PI, "pink", 110)
-	b.neon_text("VOLTAGE", Vector3(-22.5, Y + 5.1, -73.35), PI, "cyan", 100)
-	b.neon_text("LOCK & LOAD", Vector3(22.5, Y + 5.1, -73.35), PI, "red", 80)
-	b.neon_text("FRESHWAY MARKET", Vector3(45.0, Y + 5.1, -73.35), PI, "yellow", 110)
-	b.neon_text("FOOD COURT", Vector3(-45.0, Y + 5.1, -86.65), 0.0, "orange", 120)
-	b.neon_text("TOY ATTIC", Vector3(-22.5, Y + 5.1, -86.65), 0.0, "yellow", 90, false)
-	b.neon_text("PEAK SPORTS", Vector3(22.5, Y + 5.1, -86.65), 0.0, "blue", 85)
-	b.neon_text("NEON ARCADE", Vector3(45.0, Y + 5.1, -86.65), 0.0, "purple", 110)
+	b.neon_text("RX PLUS", Vector3(-52.5, Y + 5.1, -73.5), PI, "green", 190)
+	b.neon_text("THREADZ", Vector3(-37.5, Y + 5.1, -73.5), PI, "pink", 190)
+	b.neon_text("VOLTAGE", Vector3(-22.5, Y + 5.1, -73.5), PI, "cyan", 190)
+	b.neon_text("LOCK & LOAD", Vector3(22.5, Y + 5.1, -73.5), PI, "red", 190)
+	b.neon_text("FRESHWAY MARKET", Vector3(45.0, Y + 5.1, -73.5), PI, "yellow", 190)
+	b.neon_text("FOOD COURT", Vector3(-45.0, Y + 5.1, -86.5), 0.0, "orange", 190)
+	b.neon_text("TOY ATTIC", Vector3(-22.5, Y + 5.1, -86.5), 0.0, "yellow", 190, false)
+	b.neon_text("PEAK SPORTS", Vector3(22.5, Y + 5.1, -86.5), 0.0, "blue", 190)
+	b.neon_text("NEON ARCADE", Vector3(45.0, Y + 5.1, -86.5), 0.0, "purple", 190)
 	# --- pharmacy
 	_counter(b, Vector3(-52.5, Y, -45), 10.0, Color(0.85, 0.88, 0.9))
 	for i in 3:
@@ -291,14 +317,50 @@ static func _atrium(w: World, b: WorldBuilder) -> void:
 		b.cyl(0.22, 6.0, c + p + Vector3(0, 3.6, 0), "bark", true, Color(0.45, 0.38, 0.3), 6)
 		for k in 4:
 			b.box(Vector3(0.14, 0.14, 2.6), c + p + Vector3(0, 4.2 + k * 0.7, 0), "bark", Vector3(rng.randf_range(-0.6, 0.6), rng.randf() * PI, 0.5), false, Color(0.42, 0.34, 0.28))
-	# decorative escalators to the gallery, blocked with rubble
+	# dead escalators up to the north gallery: steel truss, solid balustrades and rubber
+	# handrails, the top choked with a slab of fallen ceiling and its rubble
 	for side in [-1.0, 1.0]:
-		b.ramp(c + Vector3(side * 12.0, 0, 12), c + Vector3(side * 12.0, 5.4, 2), 2.2, "metal", true, Color(0.45, 0.45, 0.5))
-		for k in 5:
-			b.box(Vector3(rng.randf_range(0.6, 1.5), rng.randf_range(0.4, 1.0), rng.randf_range(0.6, 1.5)), c + Vector3(side * 12.0 + rng.randf_range(-1, 1), 5.6 + k * 0.3, 2.0 + rng.randf_range(-1, 1)), "concrete", Vector3(rng.randf(), rng.randf(), rng.randf()), true, Color(0.6, 0.58, 0.55))
+		var ex: float = side * 13.4
+		var bot := c + Vector3(ex, 0, 1.0)
+		var top := c + Vector3(ex, CEIL + 0.95 - Y, 12.2)
+		var dv := top - bot
+		var ln := dv.length()
+		var pitch := atan2(dv.y, dv.z)
+		var eb := Basis.from_euler(Vector3(-pitch, 0, 0))
+		var mid := (bot + top) * 0.5
+		var up := eb.y
+		b.ramp(bot, top, 1.5, "metal", true, Color(0.3, 0.3, 0.32))
+		b.box(Vector3(1.7, 0.75, ln + 0.6), mid - up * 0.5, "metal", Vector3(-pitch, 0, 0), false, Color(0.24, 0.23, 0.24))
+		for s2 in [-1.0, 1.0]:
+			b.box(Vector3(0.08, 0.95, ln + 0.4), mid + up * 0.35 + Vector3(s2 * 0.82, 0, 0), "metal", Vector3(-pitch, 0, 0), true, Color(0.36, 0.36, 0.38))
+			b.box(Vector3(0.12, 0.1, ln + 0.8), mid + up * 0.86 + Vector3(s2 * 0.82, 0, 0), "rubber", Vector3(-pitch, 0, 0), false, Color(0.06, 0.06, 0.06))
+		# landing plate at the foot, a deck where it meets the gallery
+		b.box(Vector3(1.8, 0.06, 1.4), bot + Vector3(0, 0.03, -0.8), "metal", Vector3.ZERO, false, Color(0.4, 0.4, 0.42))
+		b.box(Vector3(1.8, 0.3, 1.2), top + Vector3(0, -0.15, 0.6), "metal", Vector3.ZERO, true, Color(0.3, 0.3, 0.32))
+		for k in 6:
+			var t := rng.randf_range(0.72, 1.0)
+			var sz := Vector3(rng.randf_range(0.5, 1.1), rng.randf_range(0.3, 0.7), rng.randf_range(0.5, 1.1))
+			var sp := bot.lerp(top, t) + Vector3(rng.randf_range(-0.4, 0.4), sz.y * 0.35, 0)
+			b.box(sz, sp, "concrete", Vector3(rng.randf_range(-0.3, 0.3), rng.randf() * PI, rng.randf_range(-0.3, 0.3)), true, Color(0.55, 0.53, 0.5))
+		# a ceiling slab that came down across the top, one end on the treads, one on the gallery
+		b.box(Vector3(2.0, 0.22, 3.2), bot.lerp(top, 0.9) + Vector3(0, 0.75, 0.4), "concrete", Vector3(-pitch * 0.55, side * 0.15, side * 0.12), true, Color(0.5, 0.5, 0.5))
 	# fallen skylight frame + glass
-	b.box(Vector3(0.3, 0.3, 9.0), c + Vector3(-4, 0.4, 6), "metal", Vector3(0.1, 0.5, 0.3), true, Color(0.3, 0.3, 0.32))
-	b.box(Vector3(3.0, 0.05, 2.0), c + Vector3(-3, 0.1, 7), "glass", Vector3(0.0, 0.4, 0.05), false)
+	# a section of the skylight's frame lying on the tiles: two rails and their glazing
+	# bars, one end propped on the rubble it brought down, glass shards all round
+	var fr := Vector3(0.07, 0.5, 0.0)
+	var fb := Basis.from_euler(fr)
+	var fo := c + Vector3(-4, 0.42, 6)
+	for sx in [-0.9, 0.9]:
+		b.box(Vector3(0.16, 0.22, 8.0), fo + fb * Vector3(sx, 0, 0), "rusty", fr, sx < 0.0, Color(0.46, 0.43, 0.4))
+	for k in 7:
+		if k != 4:
+			b.box(Vector3(1.8, 0.08, 0.08), fo + fb * Vector3(0, 0.05, -3.6 + k * 1.2), "rusty", fr, false, Color(0.42, 0.4, 0.37))
+	b.box(Vector3(1.0, 0.8, 0.8), fo + fb * Vector3(0.2, -0.45, -3.7), "concrete", Vector3(0.2, 0.9, 0.1), true, Color(0.55, 0.53, 0.5))
+	b.box(Vector3(0.7, 0.35, 0.6), fo + fb * Vector3(-0.6, -0.5, -3.2), "concrete", Vector3(-0.2, 0.3, 0.2), false, Color(0.5, 0.48, 0.46))
+	b.box(Vector3(1.6, 0.03, 1.1), fo + fb * Vector3(0, 0.1, 1.8), "glass_tint", fr, false, Color(0.55, 0.62, 0.62))
+	for k in 9:
+		var gp := c + Vector3(-4 + sin(k * 2.3) * 2.2, 0.03 + k * 0.002, 6 + cos(k * 1.7) * 3.0)
+		b.box(Vector3(0.2 + fmod(k * 0.37, 0.5), 0.015, 0.15 + fmod(k * 0.29, 0.35)), gp, "glass_tint", Vector3(0, k * 0.9, 0), false, Color(0.55, 0.62, 0.62))
 	# light falling through the skylight + neon ring
 	var sl := SpotLight3D.new()
 	sl.light_color = Color(0.85, 0.9, 1.0)
@@ -653,12 +715,6 @@ static func _residents(w: World) -> void:
 		if i == 7: k = "screamer"
 		if i == 11: k = "bloater"
 		w.spawn_monster(k, p, 5)
-	for i in 14:
-		var p2 := Vector3(rng.randf_range(-130, 130), 0.3, rng.randf_range(-210, 40))
-		if absf(p2.x) < 42.0 and p2.z < -28.0 and p2.z > -112.0:
-			continue
-		p2.y = w.height(p2.x, p2.z) + 0.3
-		w.spawn_monster("runner" if i % 4 == 0 else "walker", p2, 4)
 	# the Galleria — packed
 	var mall_spots := [
 		Vector3(0, 0, -62), Vector3(-8, 0, -100), Vector3(8, 0, -110), Vector3(-30, 0, -80), Vector3(30, 0, -80),

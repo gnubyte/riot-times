@@ -7,6 +7,8 @@ extends Node3D
 var world: World
 var _ash: GPUParticles3D
 var _spores: GPUParticles3D
+var _dust: GPUParticles3D
+var _dust_col := Color(0.7, 0.64, 0.5, 0.075)
 var _flash := 0.0
 var _next_strike := 12.0
 var _thunder_t := -1.0
@@ -17,8 +19,65 @@ func setup(w: World) -> void:
 	_rng.randomize()
 	if Combat.low_fx():
 		return
-	_ash = _field(Color(0.55, 0.55, 0.5, 0.7), 900, 0.07, Vector3(0, -0.5, 0), 9.0, false)
-	_spores = _field(Color(0.6, 1.0, 0.3, 0.9), 120, 0.05, Vector3(0, 0.05, 0), 12.0, true)
+	_ash = _field(Color(0.6, 0.57, 0.5, 0.65), 900, 0.07, Vector3(0, -0.5, 0), 9.0, false)
+	_spores = _field(Color(0.66, 0.95, 0.34, 0.85), 70, 0.05, Vector3(0, 0.05, 0), 12.0, true)
+	_dust = _wisps()
+	_ground_haze()
+
+# Ground haze: a fog volume that rides along under the camera, thick at the ground and
+# thinning with height (FogMaterial height falloff), so low ground and the river stay
+# hazy while the rooftops are clear. Only rendered with volumetric fog (high quality).
+var _haze: FogVolume = null
+var _haze_mat: FogMaterial = null
+func _ground_haze() -> void:
+	_haze = FogVolume.new()
+	_haze.shape = RenderingServer.FOG_VOLUME_SHAPE_BOX
+	_haze.size = Vector3(230, 36, 230)
+	_haze_mat = FogMaterial.new()
+	_haze_mat.density = 0.006
+	_haze_mat.albedo = Color(0.8, 0.78, 0.66)
+	_haze_mat.height_falloff = 0.22
+	_haze_mat.edge_fade = 0.5
+	_haze.material = _haze_mat
+	add_child(_haze)
+
+# Dust blowing through at ankle-to-chest height: a few big, barely-there sheets.
+func _wisps() -> GPUParticles3D:
+	var p := GPUParticles3D.new()
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pm.emission_box_extents = Vector3(30, 1.1, 30)
+	pm.direction = Vector3(1, 0.02, 0.4)
+	pm.spread = 14.0
+	pm.initial_velocity_min = 1.2
+	pm.initial_velocity_max = 3.2
+	pm.gravity = Vector3.ZERO
+	pm.turbulence_enabled = true
+	pm.turbulence_noise_strength = 0.35
+	pm.turbulence_noise_scale = 7.0
+	pm.scale_min = 0.7
+	pm.scale_max = 1.6
+	pm.angle_min = 0.0
+	pm.angle_max = 360.0
+	pm.color = _dust_col
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(1, 1, 1, 0))
+	ramp.add_point(0.3, Color(1, 1, 1, 1))
+	ramp.add_point(0.7, Color(1, 1, 1, 1))
+	ramp.set_color(ramp.get_point_count() - 1, Color(1, 1, 1, 0))
+	var rt := GradientTexture1D.new()
+	rt.gradient = ramp
+	pm.color_ramp = rt
+	p.process_material = pm
+	p.draw_pass_1 = Proc.particle_quad(Proc.particle_soft(Color(1, 1, 1, 1)), false, 5.0)
+	p.amount = 34
+	p.lifetime = 11.0
+	p.preprocess = 11.0
+	p.local_coords = false
+	p.visibility_aabb = AABB(Vector3(-40, -8, -40), Vector3(80, 16, 80))
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(p)
+	return p
 
 func _field(col: Color, amount: int, size: float, grav: Vector3, life: float, glow: bool) -> GPUParticles3D:
 	var p := GPUParticles3D.new()
@@ -116,6 +175,23 @@ func _process(delta: float) -> void:
 			if f != null:
 				(f as GPUParticles3D).global_position = cam.global_position
 				(f as GPUParticles3D).emitting = not under
+		if _dust != null:
+			# hugs the ground under the camera; unlit, so it dims with the daylight
+			var cp := cam.global_position
+			_dust.global_position = Vector3(cp.x, minf(cp.y, world.ground_y(cp.x, cp.z) + 1.3), cp.z)
+			_dust.emitting = not under
+			var k := lerpf(0.06, 1.0, world.daylight())
+			(_dust.process_material as ParticleProcessMaterial).color = Color(_dust_col.r * k, _dust_col.g * k, _dust_col.b * k, _dust_col.a)
+		if _haze != null:
+			# full density below the volume's centre: park that a little under the
+			# terrain at the camera, so eye height sits in the thinning part
+			var hp := cam.global_position
+			_haze.global_position = Vector3(hp.x, world.ground_y(hp.x, hp.z) - 2.5, hp.z)
+			_haze.visible = not under
+			var t := GameData.time_of_day()
+			var mist := exp(-pow((t - 6.9) / 1.3, 2.0)) * 2.2 + exp(-pow((t - 19.9) / 1.4, 2.0)) * 1.2 + (0.9 if t < 5.0 or t > 21.0 else 0.0)
+			_haze_mat.density = 0.005 * (1.0 + mist)
+			_haze_mat.albedo = Color(0.82, 0.8, 0.68).lerp(Color(0.5, 0.56, 0.56), clampf(1.0 - world.daylight(), 0.0, 1.0))
 	# dry lightning
 	_next_strike -= delta
 	if _next_strike <= 0.0 and not under:

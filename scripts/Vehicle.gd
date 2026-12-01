@@ -27,6 +27,9 @@ var _wrecked := false
 var _last_speed := 0.0
 var _horn_cd := 0.0
 var _fwd := 1.0
+var _ipol_prev := Transform3D.IDENTITY   # body pose one physics tick back (render interpolation)
+var _ipol_cur := Transform3D.IDENTITY    # body pose as of the latest physics tick
+var _ipol_on := false
 
 func _ready() -> void:
 	add_to_group("vehicle")
@@ -215,11 +218,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		_cam_idle = 0.0
 
 func _physics_process(delta: float) -> void:
+	# A two-sample history taken at the same point of every tick, so render frames always blend
+	# between two real physics poses. (Reading global_transform here as "before the step" was not
+	# reliable for a VehicleBody: the sync timing made the blend a no-op, so the car and the chase
+	# camera moved in 60 Hz stairs.) Costs one tick of visual latency.
+	_ipol_prev = _ipol_cur
+	_ipol_cur = global_transform
 	_horn_cd -= delta
 	var speed := linear_velocity.length()
 	if driver == null or _wrecked:
 		engine_force = 0.0
 		brake = 6.0 if driver == null else 20.0
+		_unblock_monsters(delta)
 		return
 	driver.global_position = global_position + Vector3(0, 0.6, 0)
 	var d := GameData.derived()
@@ -258,9 +268,76 @@ func _physics_process(delta: float) -> void:
 		Hearing.emit_noise(global_position, 22.0 + speed * 1.6, "vehicle", true)
 	_last_speed = speed
 
+# The body moves at the 60 Hz physics rate. While someone is driving, draw the hull, lights and
+# tyres between the last two physics poses so the car is as smooth as the camera that follows it.
+# A parked car is not on the navmesh and not on the layer a monster's line-of-sight test sees, so
+# a chase aimed straight through one ends with the monster pressed against the body work, its
+# velocity zeroed by the collision (which is what its own unstick test looks at, so it never
+# fires). Twice a second a parked car tells anything stalled against it to slide round, on the
+# side nearer its quarry. (The walker by the Last Chance Gas pumps stood like that for ever.)
+var _shove_t := 0.0
+func _unblock_monsters(delta: float) -> void:
+	_shove_t -= delta
+	if _shove_t > 0.0:
+		return
+	_shove_t = 0.5
+	for n in get_tree().get_nodes_in_group("monsters"):
+		var m := n as Monster
+		if m == null or m.dead or m.state != "chase" or m.target == null or not is_instance_valid(m.target):
+			continue
+		var off := m.global_position - global_position
+		off.y = 0.0
+		if off.length() > 3.6 or Vector2(m.velocity.x, m.velocity.z).length() > 0.4:
+			continue
+		var to_t: Vector3 = (m.target as Node3D).global_position - m.global_position
+		to_t.y = 0.0
+		if to_t.length() < 2.6:
+			continue      # it is where it wants to be
+		var out := off.normalized()
+		var side := out.cross(Vector3.UP)
+		if side.dot(to_t) < 0.0:
+			side = -side
+		m._sidestep = (side + out * 0.5).normalized()
+		m._sidestep_t = 1.1
+
+func _interp_visuals(on: bool) -> Transform3D:
+	var cur := global_transform
+	var ip := cur
+	if on:
+		ip = _ipol_prev.interpolate_with(_ipol_cur, Engine.get_physics_interpolation_fraction())
+		if ip.origin.distance_to(cur.origin) > 3.0:
+			ip = cur
+	var d := cur.affine_inverse() * ip
+	var c := ip * cur.affine_inverse()
+	for ch in get_children():
+		if ch is CollisionShape3D or ch is Camera3D or ch is Area3D or not (ch is Node3D):
+			continue
+		if ch is VehicleWheel3D:
+			var w := (ch as Node3D).global_transform
+			var m := w.affine_inverse() * c * w
+			for g in ch.get_children():
+				if g is Node3D:
+					if not g.has_meta("ipol_base"):
+						g.set_meta("ipol_base", (g as Node3D).transform)
+					(g as Node3D).transform = m * (g.get_meta("ipol_base") as Transform3D)
+			continue
+		if not ch.has_meta("ipol_base"):
+			ch.set_meta("ipol_base", (ch as Node3D).transform)
+		(ch as Node3D).transform = d * (ch.get_meta("ipol_base") as Transform3D)
+	return ip
+
 func _process(delta: float) -> void:
 	if driver == null:
+		if _ipol_on:
+			_ipol_on = false
+			_interp_visuals(false)
 		return
+	if not _ipol_on:
+		# just got in: start the history here instead of blending from wherever it was parked
+		_ipol_prev = global_transform
+		_ipol_cur = global_transform
+	_ipol_on = true
+	var ipx := _interp_visuals(true)
 	# chase camera with orbit; recenters behind the car while driving
 	var rs := InputSetup.right_stick()
 	if rs.length() > 0.15:
@@ -271,15 +348,16 @@ func _process(delta: float) -> void:
 	if _cam_idle > 1.5 and linear_velocity.length() > 3.0:
 		cam_yaw = lerp_angle(cam_yaw, 0.0, delta * 2.0)
 		cam_pitch = lerpf(cam_pitch, -0.22, delta * 2.0)
-	var yaw := global_rotation.y + cam_yaw + (0.0 if _fwd > 0.0 else PI)
+	var body_pos := ipx.origin
+	var yaw := ipx.basis.get_euler().y + cam_yaw + (0.0 if _fwd > 0.0 else PI)
 	var back := Vector3(sin(yaw), 0, cos(yaw)) * -6.8
-	var target := global_position + back + Vector3(0, 2.7 - cam_pitch * 5.0, 0)
-	var q := PhysicsRayQueryParameters3D.create(global_position + Vector3(0, 1.6, 0), target, 1 | 2)
+	var target := body_pos + back + Vector3(0, 2.7 - cam_pitch * 5.0, 0)
+	var q := PhysicsRayQueryParameters3D.create(body_pos + Vector3(0, 1.6, 0), target, 1 | 2)
 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
 	if not hit.is_empty():
-		target = hit.position + (global_position - target).normalized() * 0.4
+		target = hit.position + (body_pos - target).normalized() * 0.4
 	cam.global_position = cam.global_position.lerp(target, 1.0 - exp(-10.0 * delta))
-	cam.look_at(global_position + Vector3(0, 1.3, 0), Vector3.UP)
+	cam.look_at(body_pos + Vector3(0, 1.3, 0), Vector3.UP)
 	var spd := linear_velocity.length()
 	cam.fov = lerpf(cam.fov, 74.0 + clampf(spd, 0.0, 30.0) * 0.45, 1.0 - exp(-4.0 * delta))
 

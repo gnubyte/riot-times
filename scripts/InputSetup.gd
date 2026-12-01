@@ -55,6 +55,7 @@ static func setup() -> void:
 		"flashlight": [_key(KEY_F), _jb(JOY_BUTTON_DPAD_UP)],
 		"cycle_throwable": [_key(KEY_T), _jb(JOY_BUTTON_DPAD_DOWN)],
 		"horn": [_key(KEY_B), _jb(JOY_BUTTON_DPAD_LEFT)],
+		"cycle_road": [_key(KEY_J), _jb(JOY_BUTTON_DPAD_RIGHT)],
 		"menu": [_key(KEY_TAB), _key(KEY_I), _jb(JOY_BUTTON_BACK)],
 		"pause": [_key(KEY_ESCAPE), _jb(JOY_BUTTON_START)],
 		"tab_prev": [_jb(JOY_BUTTON_LEFT_SHOULDER), _key(KEY_Z)],
@@ -117,6 +118,7 @@ static func glyph(action: String) -> String:
 			"fire": return "RT"
 			"ads": return "LT"
 			"horn": return "D-pad ←"
+			"cycle_road": return "D-pad →"
 			"accept": return "A"
 			"back": return "B"
 		return action
@@ -136,6 +138,7 @@ static func glyph(action: String) -> String:
 		"fire": return "LMB"
 		"ads": return "RMB"
 		"horn": return "B"
+		"cycle_road": return "J"
 		"accept": return "Enter"
 		"back": return "Esc"
 	return action

@@ -52,10 +52,27 @@ var in_vehicle: Node = null
 var dead := false
 var wet := false
 var _autosave_t := 60.0
+var on_ladder := 0                # 0 none | 1 ladder | 2 vent shaft (forces a crouch)
+var ladder_cd := 0.0
+# ---- holds: something has hold of the survivor (a walker's grab; a pin or a freeze use the same) ----
+var held: Node3D = null           # who has hold of us (null = free)
+var hold_slow := 1.0              # ground speed multiplier while held
+var hold_prompt := ""             # what the HUD prompt says next to the melee key
+var hold_t := 0.0
+var hold_max := 4.5               # it lets go by itself after this long
+var hold_immune_t := 0.0          # after getting free nothing can take hold again for a moment
+# ---- daze: knocked down or reeling (a runner's tackle, a screamer's shriek); see daze() ----
+var daze_t := 0.0                 # seconds left
+var daze_len := 0.0
+var daze_slow := 1.0              # ground speed multiplier while it lasts
+var daze_dip := 0.0               # 0..1 how far the view drops and rolls (1 = flat on the floor)
+var daze_blur := 0.0              # 0..1 blurred vision
+var daze_noads := true            # no aiming down sights while it lasts
+var daze_immune_t := 0.0          # nothing can daze again for a moment afterwards
+var _daze_attr: CameraAttributesPractical = null
 
 # ---- look ----
 var pitch := 0.0
-var look_delta := Vector2.ZERO
 var stick_accel := 0.0
 var aim_assist := AimAssist.new()
 var _ads_prev := false
@@ -83,7 +100,19 @@ var _padx_t := -1.0
 var interact_target: Object = null
 var interact_text := ""
 var fish_spot := Vector3.INF
-var _flash_mesh: MeshInstance3D = null
+var rig: ViewRig = null           # owns the viewmodel and all of its motion
+var _look_acc := Vector2.ZERO     # look rotation since the last frame (yaw, pitch)
+var _low := 0.0                   # weapon lowered (wall in the face, mantling, ladders)
+var _step_idx := 0                # footstep phase counter, tied to the view bob
+var _act_t_prev := 0.0            # act_t / ads_t / sprint_blend before the last physics tick:
+var _ads_t_prev := 0.0            # rendered frames interpolate between the last two ticks (one
+var _sprint_prev := 0.0           # tick behind, in game time, like the camera)
+var _cycle_t := -1.0              # render-clock time since a round actually fired (pump/bolt cycle)
+var _cycle_len := 1.0
+var vm_fill: OmniLight3D = null   # lights only the viewmodel layer so the gun reads in shade
+var _vm_flash := 0.0              # warm pop on the gun from its own muzzle flash (world flash lights skip the viewmodel)
+var _phys_prev := Vector3.ZERO    # last two physics positions: the camera renders between them
+var _phys_cur := Vector3.ZERO
 
 # ---- camera juice ----
 var recoil := Vector2.ZERO        # spring-recovering aim offset (pitch, yaw), radians
@@ -96,18 +125,13 @@ var land_dip := 0.0
 var cam_roll := 0.0
 var bob_t := 0.0
 var bob_amt := 0.0
-var vm_kick := 0.0
-var vm_rise := 0.0
-var vm_roll := 0.0
-var vm_sway := Vector2.ZERO
-var vm_cycle := 0.0               # slide / pump / bolt travel 0..1
 var base_fov := 80.0
 var _debug_autofire := OS.get_environment("RT_DEBUG_AUTOFIRE") == "1"
 
 func _ready() -> void:
 	add_to_group("player")
 	collision_layer = 64
-	collision_mask = 1 | 2 | 4 | 32
+	collision_mask = 1 | 2 | 4 | 32 | 128
 	floor_max_angle = deg_to_rad(50.0)
 	floor_snap_length = 0.4
 	col_shape = CollisionShape3D.new()
@@ -125,9 +149,20 @@ func _ready() -> void:
 	cam.far = 700.0
 	cam.current = true
 	cam_pivot.add_child(cam)
-	view_root = Node3D.new()
-	view_root.scale = Vector3.ONE * VIEW_SCALE
-	cam.add_child(view_root)
+	rig = ViewRig.new()
+	rig.scale = Vector3.ONE * VIEW_SCALE
+	cam.add_child(rig)
+	rig.cue.connect(_on_rig_cue)
+	view_root = rig
+	vm_fill = OmniLight3D.new()
+	vm_fill.position = Vector3(-0.06, 0.34, -0.36)   # above and ahead: tops of slides and receivers catch a sheen
+	vm_fill.omni_range = 1.4
+	vm_fill.light_energy = 0.5
+	vm_fill.light_specular = 0.5
+	vm_fill.light_color = Color(1.0, 0.9, 0.78)
+	vm_fill.light_cull_mask = Viewmodels.VM_LAYER
+	vm_fill.shadow_enabled = false
+	cam.add_child(vm_fill)
 	flashlight = SpotLight3D.new()
 	flashlight.light_color = Color(1.0, 0.95, 0.85)
 	flashlight.light_energy = 3.2
@@ -162,7 +197,6 @@ func _input(event: InputEvent) -> void:
 		if UITheme.settings.get("invert_y", false):
 			rel.y = -rel.y
 		_add_look(-rel.x * sens, -rel.y * sens)
-		look_delta += rel * 0.0025
 
 func _unhandled_input(event: InputEvent) -> void:
 	if dead or in_vehicle != null or not GameData.is_captured():
@@ -206,7 +240,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _add_look(yaw_d: float, pitch_d: float) -> void:
 	rotate_y(yaw_d)
+	var p0 := pitch
 	pitch = clampf(pitch + pitch_d, -1.5, 1.5)
+	_look_acc += Vector2(yaw_d, pitch - p0)
 
 func _zoom(def := 1.0) -> float:
 	if vm_mode != "gun" or wstats.is_empty():
@@ -233,10 +269,16 @@ func _physics_process(delta: float) -> void:
 		GameData.autosave()
 	if in_vehicle != null:
 		return
+	_hold_tick(delta)
+	daze_t = maxf(0.0, daze_t - delta)
+	daze_immune_t -= delta
 	_move(delta)
 	_weapons(delta)
 	_interact_scan(delta)
+	_update_low()
 	kill_rush_t = maxf(0.0, kill_rush_t - delta)
+	_phys_prev = _phys_cur
+	_phys_cur = global_position
 
 func _process(delta: float) -> void:
 	if dead or in_vehicle != null:
@@ -346,7 +388,25 @@ func _move(delta: float) -> void:
 		speed *= 0.45
 	if wet:
 		speed *= 0.65
+	if held != null:
+		# something has hold: no running, no jumping clear, just dragging it along
+		speed *= hold_slow
+		sprinting = false
+		jump_buffer = 0.0
+	if daze_t > 0.0:
+		speed *= daze_slow
+		sprinting = false
+		jump_buffer = 0.0
 
+	ladder_cd -= delta
+	on_ladder = 0
+	if not mantling and stance != "slide" and ladder_cd <= 0.0 and world != null and world.has_method("ladder_at"):
+		on_ladder = world.ladder_at(global_position + Vector3(0, 0.5, 0))
+		if on_ladder == 2 and stance == "stand":
+			_set_stance("crouch")
+		if on_ladder > 0:
+			sprinting = false
+			speed *= 0.55
 	if mantling:
 		_mantle_step(delta)
 	else:
@@ -368,7 +428,14 @@ func _move(delta: float) -> void:
 			velocity.x = hv2.x
 			velocity.z = hv2.z
 		# jump / mantle
-		if jump_buffer > 0.0:
+		if on_ladder > 0 and jump_buffer > 0.0:
+			# kick off the ladder
+			var back := global_transform.basis.z
+			velocity = Vector3(back.x * 3.5, 3.0, back.z * 3.5)
+			jump_buffer = 0.0
+			ladder_cd = 0.45
+			on_ladder = 0
+		elif jump_buffer > 0.0:
 			if _try_mantle(wish, true):
 				jump_buffer = 0.0
 			elif coyote > 0.0:
@@ -382,14 +449,39 @@ func _move(delta: float) -> void:
 				jump_buffer = 0.0
 				coyote = 0.0
 				SFX.play("jump", -10.0)
+				rig.jump()
 				_emit_noise(4.0)
 		elif on_floor and sprinting and wish.length() > 0.6:
 			_try_mantle(wish, false)
-		if not on_floor:
+		if on_ladder > 0:
+			# forward climbs; looking down while pushing forward climbs down
+			var climb := -input.y
+			if pitch < -0.5:
+				climb = -climb
+			velocity.y = climb * 3.3
+			fall_speed = 0.0
+			if absf(climb) > 0.1:
+				step_t += delta * 2.2
+				if step_t >= 1.0:
+					step_t = 0.0
+					SFX.play("step_hard", -18.0, randf_range(1.1, 1.3))
+					_emit_noise(2.0)
+		elif not on_floor:
 			velocity.y -= GRAVITY * delta
 		elif velocity.y < 0.0:
 			velocity.y = -0.5
+	var pre_vel := velocity
 	move_and_slide()
+	# sprinting (or sliding) into a window goes straight through it
+	for ci in get_slide_collision_count():
+		var sc := get_slide_collision(ci)
+		var bk := sc.get_collider() as Breakable
+		if bk != null and bk.kind == "glass" and Vector2(pre_vel.x, pre_vel.z).length() > 4.6:
+			bk.shatter(pre_vel.normalized())
+			velocity.x = pre_vel.x * 0.85
+			velocity.z = pre_vel.z * 0.85
+			trauma = minf(1.0, trauma + 0.25)
+			GameData.take_damage(4.0, "broken glass")
 
 	# ---- landing ----
 	var air := not is_on_floor()
@@ -398,6 +490,7 @@ func _move(delta: float) -> void:
 	if was_air and not air and not mantling:
 		var impact := -fall_speed
 		land_dip = clampf(impact / 11.0, 0.15, 1.2)
+		rig.land(impact)
 		trauma = minf(1.0, trauma + clampf((impact - 6.0) / 20.0, 0.0, 0.5))
 		SFX.play("land", -10.0 + clampf(impact - 6.0, 0.0, 8.0), randf_range(0.9, 1.1))
 		_emit_noise(clampf(impact, 3.0, 14.0))
@@ -406,19 +499,16 @@ func _move(delta: float) -> void:
 		fall_speed = 0.0
 	was_air = air
 
-	# ---- footsteps ----
-	var hs := Vector2(velocity.x, velocity.z).length()
-	if is_on_floor() and hs > 1.0 and stance != "slide" and not mantling:
-		step_t += delta * hs * 0.55
-		if step_t >= 1.0:
-			step_t = 0.0
-			var hard: bool = world != null and world.has_method("is_hard_floor") and world.is_hard_floor(global_position)
-			var vol := -20.0 if stance == "crouch" else (-12.0 if sprinting else -16.0)
-			SFX.play("step_hard" if hard else "step", vol, randf_range(0.88, 1.12))
-			var r := 1.5 if stance == "crouch" else (13.0 if sprinting else 5.5)
-			if GameData.form == "wolf":
-				r *= 0.5
-			_emit_noise(r)
+	# footsteps are timed by the view bob in _camera so sound, camera and weapon share one rhythm
+
+func _footstep() -> void:
+	var hard: bool = world != null and world.has_method("is_hard_floor") and world.is_hard_floor(global_position)
+	var vol := -20.0 if stance == "crouch" else (-12.0 if sprinting else -16.0)
+	SFX.play("step_hard" if hard else "step", vol, randf_range(0.88, 1.12))
+	var r := 1.5 if stance == "crouch" else (13.0 if sprinting else 5.5)
+	if GameData.form == "wolf":
+		r *= 0.5
+	_emit_noise(r)
 
 func _try_mantle(wish: Vector3, from_jump: bool) -> bool:
 	if mantling:
@@ -509,7 +599,6 @@ func _stick_look(delta: float) -> void:
 		if UITheme.settings.get("invert_y", false):
 			lp = -lp
 		_add_look(ly, lp)
-		look_delta += Vector2(-ly, -lp) * 2.5
 	else:
 		stick_accel = 0.0
 	if aa_on:
@@ -563,43 +652,48 @@ func _equip_active(force := false) -> void:
 		wstats = ItemDB.weapon_stats(e)
 		_set_vm(Viewmodels.build(e), "gun", key)
 	ads_t = 0.0
+	_ads_t_prev = 0.0
 	bloom = 0.0
 	aim_assist.reset()
 
-func _set_vm(node: Node3D, mode: String, key: String) -> void:
-	if vm != null:
-		vm.queue_free()
+func _set_vm(node: Node3D, mode: String, key: String, instant := false, draw_secs := 0.25) -> void:
 	vm = node
 	vm_mode = mode
 	vm_key = key
-	if mode == "gun":
-		vm.set_meta("hip", (vm.get_meta("hip", Vector3(0.17, -0.15, -0.36)) as Vector3) * Vector3(1.1, 1.08, 1.18))
-	view_root.add_child(vm)
-	_flash_mesh = null
-	var muzzle := vm.get_node_or_null("Gun/Muzzle") as Node3D
-	if muzzle != null:
-		_flash_mesh = MeshInstance3D.new()
-		var qm := QuadMesh.new()
-		qm.size = Vector2(0.16, 0.16)
-		_flash_mesh.mesh = qm
-		var m := StandardMaterial3D.new()
-		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		m.albedo_texture = Proc.particle_soft(Color(1, 0.8, 0.45, 1))
-		m.albedo_color = Color(1.0, 0.85, 0.55)
-		m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-		_flash_mesh.material_override = m
-		_flash_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_flash_mesh.visible = false
-		muzzle.add_child(_flash_mesh)
-	var arrow := vm.get_node_or_null("Gun/Arrow") as Node3D
-	if arrow != null:
-		arrow.visible = int(winst.get("ammo", 0)) > 0
+	_cycle_t = -1.0
+	rig.set_model(node, mode, instant, draw_secs)
+
+# Sounds and casings land on the frame the rig's motion does.
+func _on_rig_cue(n: String) -> void:
+	match n:
+		"mag_out": SFX.play("mag_out", -8.0, randf_range(0.95, 1.05))
+		"mag_in": SFX.play("mag_in", -7.0, randf_range(0.95, 1.05))
+		"rack": SFX.play("rack", -7.0, randf_range(0.96, 1.04))
+		"shell_in": SFX.play("shell_in", -8.0, randf_range(0.95, 1.08))
+		"pump": SFX.play("pump", -7.0, randf_range(0.97, 1.03))
+		"bolt": SFX.play("bolt", -8.0, randf_range(0.97, 1.03))
+		"pump_back": SFX.play("pump_back", -7.0, randf_range(0.96, 1.04))
+		"pump_fwd": SFX.play("pump_fwd", -6.0, randf_range(0.96, 1.04))
+		"bolt_up": SFX.play("bolt_up", -10.0, randf_range(0.96, 1.04))
+		"bolt_back": SFX.play("bolt_back", -8.0, randf_range(0.96, 1.04))
+		"bolt_fwd": SFX.play("bolt_fwd", -8.0, randf_range(0.96, 1.04))
+		"bolt_down": SFX.play("bolt_down", -10.0, randf_range(0.96, 1.04))
+		"eject": _eject_shell()
+		"cyl_open": SFX.play("cyl_open", -8.0)
+		"cyl_close": SFX.play("cyl_close", -7.0)
+		"eject_all":
+			SFX.play("casings", -12.0)
+			for i in 6:
+				_eject_shell(true)
+		"cover_open": SFX.play("cover_open", -8.0)
+		"cover_close": SFX.play("cover_close", -6.0)
+		"bow_draw": SFX.play("bow_draw", -9.0)
+		"bow_latch": SFX.play("bow_latch", -7.0)
 
 func _begin_act(a: String, dur: float, data := {}) -> void:
 	act = a
 	act_t = 0.0
+	_act_t_prev = 0.0
 	act_dur = maxf(0.01, dur)
 	act_data = data
 
@@ -607,6 +701,7 @@ func _end_act() -> void:
 	var was := act
 	act = "ready"
 	act_t = 0.0
+	_act_t_prev = 0.0
 	act_data = {}
 	if was == "fish" and world != null and world.has_method("clear_bobber"):
 		world.clear_bobber()
@@ -622,13 +717,15 @@ func _weapons(delta: float) -> void:
 	var d := GameData.derived()
 	var melee_only := not GameData.can_use_guns() or winst.is_empty()
 	if act != "ready":
+		_act_t_prev = act_t
 		act_t += delta
 		_act_tick()
 	# ---- ADS ----
-	var want_ads := Input.is_action_pressed("ads") and vm_mode == "gun" and not melee_only and act == "ready" and not mantling
+	var want_ads := Input.is_action_pressed("ads") and vm_mode == "gun" and not melee_only and act == "ready" and not mantling and not (daze_t > 0.0 and daze_noads)
 	if want_ads and not _ads_prev and UITheme.settings.get("aim_assist", true) and GameData.input_mode == "pad":
 		aim_assist.begin_snap()
 	_ads_prev = want_ads
+	_ads_t_prev = ads_t
 	if not wstats.is_empty():
 		var ads_rate := 1.0 / maxf(0.05, float(wstats.ads_time) / float(d.handling_mul))
 		ads_t = move_toward(ads_t, 1.0 if want_ads else 0.0, ads_rate * delta)
@@ -638,11 +735,15 @@ func _weapons(delta: float) -> void:
 		sprinting = false
 		sprint_latch = false
 	var s2f := float(wstats.get("s2f", 0.15))
+	_sprint_prev = sprint_blend
 	sprint_blend = move_toward(sprint_blend, 1.0 if sprinting else 0.0, delta / maxf(0.06, s2f))
 	bloom = maxf(0.0, bloom - delta * (7.0 if fire_cd <= 0.0 else 1.2))
 	choir_heat = maxf(0.0, choir_heat - delta * 0.6)
 	# ---- trigger ----
-	var trig := Input.is_action_pressed("fire") or _debug_autofire
+	var trig := Input.is_action_pressed("fire")
+	if _debug_autofire:
+		# dev: hold for automatics, pulse for semi-autos, pump/bolt guns and melee
+		trig = trig or String(wstats.get("mode", "")) == "auto" or (Engine.get_physics_frames() / 9) % 2 == 0
 	var just := (trig and not _trigger_prev) or _fire_queue_t > 0.0
 	_trigger_prev = trig
 	if (trig or just) and sprinting:
@@ -653,6 +754,10 @@ func _weapons(delta: float) -> void:
 		_restore_vm()
 	if act == "fish" and (trig or sprinting):
 		_end_act()
+	if _debug_autofire and OS.get_environment("RT_DEBUG_THROW") != "" and act == "ready" and (Engine.get_physics_frames() % 50) == 0:
+		GameData.throwable = OS.get_environment("RT_DEBUG_THROW")
+		_start_throw()
+		return
 	if melee_only:
 		if just and act == "ready":
 			_fire_queue_t = 0.0
@@ -661,6 +766,9 @@ func _weapons(delta: float) -> void:
 	if act != "ready":
 		if act == "reload" and wstats.get("shell_reload", false) and just and int(winst.get("ammo", 0)) > 0:
 			_end_act()
+			fire_cd = maxf(fire_cd, 0.13)
+			_fire_queue_t = maxf(_fire_queue_t, 0.15)
+			return
 		else:
 			return
 	if _auto_reload and fire_cd <= 0.0:
@@ -681,9 +789,6 @@ func _act_tick() -> void:
 	var k := act_t / act_dur
 	match act:
 		"reload":
-			if not act_data.get("mid", false) and k > 0.55 and not wstats.get("shell_reload", false):
-				act_data["mid"] = true
-				SFX.play("mag_in", -8.0)
 			if act_t >= act_dur:
 				_finish_reload()
 		"swap_out":
@@ -733,6 +838,7 @@ func _shoot() -> void:
 	var ammo := int(winst.get("ammo", 0))
 	if ammo <= 0:
 		SFX.play("dry_fire", -6.0)
+		rig.dry_fire()
 		fire_cd = 0.22
 		if _reserve() > 0:
 			_try_reload()
@@ -740,11 +846,13 @@ func _shoot() -> void:
 			GameData.game_message("Out of %s." % ItemDB.get_def(s.ammo).name, Color(1, 0.55, 0.4))
 		return
 	winst["ammo"] = ammo - 1
+	_cycle_t = 0.0
 	var rpm := float(s.rpm)
 	if s.get("mag", 0) > 100 or "choir" in winst.get("perks", []):
 		rpm *= 1.0 + choir_heat * 0.6
 		choir_heat = minf(1.0, choir_heat + 0.035)
 	fire_cd = 60.0 / rpm
+	_cycle_len = fire_cd
 	shot_index += 1
 	var d := GameData.derived()
 	var spread := _spread_deg()
@@ -768,29 +876,17 @@ func _shoot() -> void:
 	pitch = clampf(pitch + rv * perm, -1.5, 1.5)
 	rotate_y(rh * perm)
 	# feel
-	vm_kick = minf(vm_kick + float(s.kick) * 0.045, 0.12)
-	vm_rise = minf(vm_rise + float(s.kick) * 0.055, 0.28)
-	vm_roll += randf_range(-1.0, 1.0) * float(s.kick) * 0.035
-	vm_cycle = 1.0
+	rig.fire(float(s.kick), ads_t, bool(s.get("suppressed", false)) or bool(s.get("projectile", false)))
 	fov_punch = minf(fov_punch + float(s.shake) * 2.2, 4.0)
 	trauma = minf(1.0, trauma + float(s.shake) * 0.3)
 	_muzzle_flash()
 	var id: String = winst.id
 	if id != "crossbow" and id != "shotgun" and id != "sniper" and id != "revolver":
-		_eject_shell()
-	elif id == "shotgun" or id == "sniper":
-		var tr := get_tree().create_timer(fire_cd * 0.45)
-		tr.timeout.connect(func():
-			if is_instance_valid(self) and not dead:
-				SFX.play("pump" if id == "shotgun" else "bolt", -8.0)
-				_eject_shell())
+		_eject_shell()           # pump and bolt guns eject when the rig works the action
 	var snd := "shot_suppressed" if s.get("suppressed", false) else "shot_" + id
-	SFX.play(snd, -2.0, randf_range(0.95, 1.05))
+	SFX.play(snd, 1.0, randf_range(0.95, 1.05))
 	_emit_noise(float(s.noise))
 	_rumble(0.2 + float(s.shake) * 0.4, 0.1 + float(s.shake) * 0.7, 0.07 + float(s.shake) * 0.12)
-	var arrow: Node3D = _vm_node("Gun/Arrow")
-	if arrow != null:
-		arrow.visible = int(winst.ammo) > 0
 	weapon_fired.emit()
 	if int(winst.ammo) == 0 and _reserve() > 0:
 		_auto_reload = true
@@ -845,7 +941,7 @@ func _fire_ray(dir: Vector3, dmg: float) -> void:
 	var end := from + dir * max_range
 	var pierce := bool(wstats.get("pierce", false))
 	for pass_i in (6 if pierce else 1):
-		var q := PhysicsRayQueryParameters3D.create(from, from + dir * max_range, 1 | 2 | 4 | 32)
+		var q := PhysicsRayQueryParameters3D.create(from, from + dir * max_range, 1 | 2 | 4 | 32 | 128)
 		q.exclude = exclude
 		var hit := space.intersect_ray(q)
 		if hit.is_empty():
@@ -925,30 +1021,30 @@ func hitstop(dur: float) -> void:
 	Engine.time_scale = 0.06
 	get_tree().create_timer(dur, true, false, true).timeout.connect(func(): Engine.time_scale = 1.0)
 
+# The world point that sits on screen where the muzzle is drawn (the weapon has its own projection).
 func _muzzle_true_pos() -> Vector3:
-	var m: Node3D = _vm_node("Gun/Muzzle")
-	if m == null:
-		return cam.global_position - cam.global_transform.basis.z * 0.5
-	var local := cam.global_transform.affine_inverse() * m.global_position
-	return cam.global_transform * (local / VIEW_SCALE)
+	return rig.screen_world("Gun/Muzzle", cam)
 
 func _muzzle_flash() -> void:
 	if wstats.get("suppressed", false) or wstats.get("projectile", false):
 		return
-	if _flash_mesh != null:
-		_flash_mesh.visible = true
-		_flash_mesh.scale = Vector3.ONE * randf_range(0.8, 1.4) * (1.6 if winst.id in ["shotgun", "sniper", "revolver"] else 1.0)
-		_flash_mesh.rotation.z = randf() * TAU
-		get_tree().create_timer(0.045).timeout.connect(func():
-			if is_instance_valid(_flash_mesh): _flash_mesh.visible = false)
 	Combat.flash_light(_muzzle_true_pos(), Color(1.0, 0.78, 0.4), 6.0, 2.6)
+	_vm_flash = 1.0
 
-func _eject_shell() -> void:
-	if vm == null:
+# Casings leave the ejection port where it is drawn; dump=true drops a revolver's empties.
+func _eject_shell(dump := false) -> void:
+	if vm == null or vm_mode != "gun":
 		return
-	var right := cam.global_transform.basis.x
-	var p := _muzzle_true_pos() - cam.global_transform.basis.z * -0.25 + right * 0.05
-	Combat.shell(p, velocity * 0.5 + right * randf_range(1.4, 2.4) + Vector3.UP * randf_range(1.6, 2.6) + cam.global_transform.basis.z * 0.4, winst.id == "shotgun")
+	var b := cam.global_transform.basis
+	var port := "Gun/Drum" if dump and vm.has_node("Gun/Drum") else "Gun/Eject"
+	var p := rig.screen_world(port, cam) if vm.has_node(port) else _muzzle_true_pos() + b.z * 0.25 + b.x * 0.05
+	var v: Vector3
+	if dump:
+		v = velocity + b.x * randf_range(-0.4, 0.3) + Vector3.UP * randf_range(-0.6, 0.4) + b.z * randf_range(0.1, 0.5)
+	else:
+		v = velocity + b.x * randf_range(1.4, 2.3) + Vector3.UP * randf_range(1.3, 2.3) + b.z * randf_range(0.2, 0.6)
+	var id := String(winst.id)
+	Combat.shell(p, v, id == "shotgun", "shotgun" if id == "shotgun" else ("pistol" if id in ["pistol", "smg", "revolver"] else "rifle"))
 
 # ---------- reload ----------
 func _try_reload() -> void:
@@ -968,8 +1064,10 @@ func _try_reload() -> void:
 	else:
 		dur = float(wstats.reload_empty if empty else wstats.reload) / float(d.reload_mul)
 	_end_act()
-	_begin_act("reload", dur, {"empty": empty})
-	SFX.play("mag_out" if not wstats.get("shell_reload", false) else "equip", -8.0)
+	var last := false
+	if wstats.get("shell_reload", false):
+		last = int(winst.get("ammo", 0)) + 1 >= _mag_size() or _reserve() <= 1
+	_begin_act("reload", dur, {"empty": empty, "last": last})
 	_auto_reload = false
 
 func _finish_reload() -> void:
@@ -979,22 +1077,16 @@ func _finish_reload() -> void:
 	if wstats.get("shell_reload", false):
 		if GameData.remove_item(wstats.ammo, 1):
 			winst["ammo"] = have + 1
-			SFX.play("shell_in", -8.0, randf_range(0.95, 1.08))
 		if int(winst.ammo) < mag and _reserve() > 0:
-			_begin_act("reload", float(wstats.reload) / float(d.reload_mul), {"empty": false})
+			_begin_act("reload", float(wstats.reload) / float(d.reload_mul), {"empty": false, "last": int(winst.ammo) + 1 >= mag or _reserve() <= 1})
 			return
-		SFX.play("pump", -7.0)
+		rig.pump_after_reload()
 	else:
 		var need := mag - have
 		var got := mini(need, _reserve())
 		if got > 0:
 			GameData.remove_item(wstats.ammo, got)
 			winst["ammo"] = have + got
-		if act_data.get("empty", false) and winst.id in ["pistol", "sniper", "dmr", "smg", "ar", "lmg"]:
-			SFX.play("bolt", -8.0)
-	var arrow: Node3D = _vm_node("Gun/Arrow")
-	if arrow != null:
-		arrow.visible = true
 	_end_act()
 	GameData.touch()
 
@@ -1007,11 +1099,12 @@ func _swap_to(slot: String) -> void:
 	_end_act()
 	var d := GameData.derived()
 	_begin_act("swap_out", float(wstats.get("swap", 0.35)) * 0.45 / float(d.handling_mul), {"slot": slot})
-	ads_t = 0.0
 	SFX.play("equip", -10.0, 1.1)
 
 # ---------- melee ----------
 func _start_melee() -> void:
+	if held != null:
+		hold_break()
 	if act in ["melee", "throw", "use", "swap_out", "swap_in"] or mantling:
 		return
 	var m := GameData.melee_weapon()
@@ -1025,14 +1118,17 @@ func _start_melee() -> void:
 	_begin_act("melee", float(ms.time), {"stats": ms, "hit": false, "id": m.id})
 	sprinting = false
 	ads_t = 0.0
-	_set_vm(Viewmodels.build_melee(m), "melee", "melee_" + String(m.id))
+	_ads_t_prev = 0.0
+	if vm_mode != "melee":
+		_set_vm(Viewmodels.build_melee(m), "melee", "melee_" + String(m.id), false, 0.09)
+	rig.begin_melee()
 	SFX.play("swing_heavy" if float(ms.time) > 0.7 else "swing", -6.0, randf_range(0.92, 1.08))
 
 func _restore_vm() -> void:
 	var e := GameData.active_weapon() if GameData.can_use_guns() else {}
 	if not e.is_empty() and vm_mode == "gun" and vm_key == _vm_key_for(e):
 		return
-	_equip_active(true)
+	_equip_active(false)
 	if vm_mode == "gun":
 		_begin_act("swap_in", 0.16)
 
@@ -1045,7 +1141,7 @@ func _melee_hit(ms: Dictionary) -> void:
 	var q := PhysicsShapeQueryParameters3D.new()
 	q.shape = shape
 	q.transform = Transform3D(Basis(), cam.global_position + fwd * float(ms.reach) * 0.55)
-	q.collision_mask = 4 | 2 | 32
+	q.collision_mask = 4 | 2 | 32 | 128
 	q.exclude = [get_rid()]
 	var targets := []
 	var hit_world := false
@@ -1053,6 +1149,8 @@ func _melee_hit(ms: Dictionary) -> void:
 		var mon := monster_of(r.collider)
 		if mon == null:
 			hit_world = true
+			if r.collider is Breakable:
+				(r.collider as Breakable).take_hit({"dmg": float(ms.dmg) * float(d.melee_mul), "dir": fwd, "melee": true})
 			continue
 		if mon in targets or not mon.is_targetable():
 			continue
@@ -1089,13 +1187,133 @@ func _melee_hit(ms: Dictionary) -> void:
 	if hits > 0:
 		SFX.play("melee_hit", -3.0, randf_range(0.9, 1.1))
 		trauma = minf(1.0, trauma + 0.22)
-		vm_kick = 0.06
+		rig.impact(1.0 if float(ms.time) < 0.7 else 1.6)
 		hitstop(0.03)
 		_rumble(0.4, 0.6, 0.12)
 	elif hit_world:
 		SFX.play("hit_dirt", -6.0)
 		trauma = minf(1.0, trauma + 0.08)
 	_emit_noise(float(ms.noise) + (4.0 if hits > 0 else 0.0))
+
+# ---------- holds ----------
+# A monster that gets hold of the survivor calls hold_begin (false = it could not: already held,
+# just got free, in a vehicle). While held the survivor is slowed to hold_slow, cannot sprint or
+# jump, and the HUD shows "[melee key] <prompt>". It ends when the survivor melees (a shove that
+# staggers the holder), when the holder is staggered, killed or dragged off, or after hold_max
+# seconds; then nothing can take hold again for two seconds, so grabs never chain.
+func can_be_held() -> bool:
+	return held == null and hold_immune_t <= 0.0 and not dead and in_vehicle == null and not mantling
+
+func hold_begin(by: Node3D, opts := {}) -> bool:
+	if by == null or not can_be_held():
+		return false
+	held = by
+	hold_slow = float(opts.get("slow", 0.22))
+	hold_prompt = String(opts.get("prompt", "SHOVE IT OFF"))
+	hold_max = float(opts.get("max", 4.5))
+	hold_t = 0.0
+	sprinting = false
+	sprint_latch = false
+	if stance == "slide":
+		_set_stance("crouch" if not _can_stand() else "stand")
+	trauma = minf(1.0, trauma + 0.3)
+	_rumble(0.5, 0.7, 0.2)
+	return true
+
+func hold_end(by: Node3D = null) -> void:
+	if held == null or (by != null and by != held):
+		return
+	held = null
+	hold_immune_t = 2.0
+
+func held_by(n: Node3D) -> bool:
+	return n != null and held == n
+
+# The survivor's own answer: a shove that throws the holder back and staggers it.
+func hold_break() -> void:
+	var h := held
+	hold_end()
+	if h == null or not is_instance_valid(h):
+		return
+	var dir := h.global_position - global_position
+	dir.y = 0.0
+	if h.has_method("knockback"):
+		h.call("knockback", dir.normalized() if dir.length() > 0.05 else -global_transform.basis.z, 5.0)
+	if h.get("stagger") != null:
+		h.set("stagger", maxf(float(h.get("stagger")), 0.9))
+	SFX.play("melee_hit", -4.0, randf_range(0.8, 0.95))
+	trauma = minf(1.0, trauma + 0.2)
+
+func _hold_tick(delta: float) -> void:
+	hold_immune_t -= delta
+	if held == null:
+		return
+	hold_t += delta
+	var h := held
+	if not is_instance_valid(h) or not h.is_inside_tree() or bool(h.get("dead")) or (h.get("stagger") != null and float(h.get("stagger")) > 0.0) or hold_t > hold_max or global_position.distance_to(h.global_position) > 3.2:
+		hold_end()
+
+# ---------- daze ----------
+# A blow that leaves the survivor reeling: a tackle that puts them on the floor, a shriek in the
+# face. For `secs` they are slowed (opts.slow), cannot sprint or jump, cannot aim down sights
+# (opts.ads = true keeps it), and the view drops and rolls (opts.dip, 0..1) or blurs (opts.blur,
+# 0..1). Refused (false) while one is running and for 2.5 s after it ends, so dazes never chain;
+# a knock-down also keeps hands off them until they are up (no grab on a survivor who is down).
+func daze(secs: float, opts := {}) -> bool:
+	if dead or in_vehicle != null or daze_t > 0.0 or daze_immune_t > 0.0 or secs <= 0.0:
+		return false
+	daze_t = secs
+	daze_len = secs
+	daze_slow = float(opts.get("slow", 0.4))
+	daze_dip = clampf(float(opts.get("dip", 0.0)), 0.0, 1.0)
+	daze_blur = clampf(float(opts.get("blur", 0.0)), 0.0, 1.0)
+	daze_noads = not bool(opts.get("ads", false))
+	daze_immune_t = secs + 2.5
+	if daze_dip > 0.3:
+		hold_immune_t = maxf(hold_immune_t, secs + 0.8)
+	sprinting = false
+	sprint_latch = false
+	trauma = minf(1.0, trauma + 0.35)
+	_rumble(0.7, 0.8, 0.25)
+	return true
+
+func is_dazed() -> bool:
+	return daze_t > 0.0
+
+# Clear-headed at once (death, climbing into a vehicle: the camera stops being driven there).
+func daze_end() -> void:
+	daze_t = 0.0
+	if _daze_attr != null:
+		cam.attributes = null
+		_daze_attr = null
+
+# The view while dazed (after _camera has placed it): down and over for a knock-down, swimming and
+# out of focus for a shriek. Eases in over 0.12 s and out over the last 0.35 s.
+func _daze_view() -> void:
+	var k := clampf((daze_len - daze_t) / 0.12, 0.0, 1.0) * clampf(daze_t / 0.35, 0.0, 1.0) if daze_t > 0.0 else 0.0
+	if daze_dip > 0.0 and k > 0.0:
+		cam_pivot.position.y -= eye_h * 0.6 * daze_dip * k
+		cam.rotation.z += 0.42 * daze_dip * k
+	if daze_blur > 0.0 and k > 0.0:
+		cam.rotation.z += sin(shake_t * 0.11) * 0.06 * daze_blur * k
+		cam.h_offset += sin(shake_t * 0.07) * 0.04 * daze_blur * k
+		if _daze_attr == null:
+			_daze_attr = CameraAttributesPractical.new()
+			_daze_attr.dof_blur_far_enabled = true
+			_daze_attr.dof_blur_far_distance = 0.6
+			_daze_attr.dof_blur_far_transition = 3.0
+			cam.attributes = _daze_attr
+		_daze_attr.dof_blur_amount = 0.16 * daze_blur * k
+	elif _daze_attr != null:
+		cam.attributes = null
+		_daze_attr = null
+
+# cheap reads for the monster brains
+func is_reloading() -> bool:
+	return act == "reload"
+
+func is_aiming() -> bool:
+	return ads_t > 0.5
 
 # ---------- throwables & items ----------
 func cycle_throwable() -> void:
@@ -1121,12 +1339,13 @@ func _start_throw() -> void:
 			return
 	_begin_act("throw", 0.5, {"id": id, "thrown": false})
 	ads_t = 0.0
-	_set_vm(Viewmodels.build_item(id), "item", "item_" + id)
-	vm.set_meta("hip", Vector3(0.16, -0.12, -0.3))
+	_ads_t_prev = 0.0
+	_set_vm(Viewmodels.build_item(id), "item", "item_" + id, false, 0.12)
 
 func _release_throw(id: String) -> void:
 	if not GameData.remove_item(id, 1):
 		return
+	rig.release_item()
 	var t := Throwable.new()
 	var fwd := -cam.global_transform.basis.z
 	t.kind = id
@@ -1180,9 +1399,9 @@ func request_use(id: String) -> void:
 	_end_act()
 	_begin_act("use", ut, {"id": id})
 	ads_t = 0.0
+	_ads_t_prev = 0.0
 	sprinting = false
-	_set_vm(Viewmodels.build_item("bandage" if id == "bandage" else "syringe"), "item", "item_use")
-	vm.set_meta("hip", Vector3(0.05, -0.14, -0.3))
+	_set_vm(Viewmodels.build_item("bandage" if id == "bandage" else "syringe"), "item", "item_use", false, 0.14)
 	SFX.play("heal", -6.0)
 
 func place_campfire() -> void:
@@ -1212,6 +1431,9 @@ func _interactable_of(col: Object) -> Object:
 func _interact_scan(_delta: float) -> void:
 	interact_target = null
 	interact_text = ""
+	if held != null:
+		interact_text = "[%s]  %s" % [InputSetup.glyph("melee"), hold_prompt]
+		return
 	if act == "fish":
 		interact_text = "PULL!  [%s]" % InputSetup.glyph("interact") if act_data.get("bite", false) else "Waiting for a bite...  (move to stop)"
 		return
@@ -1282,6 +1504,7 @@ func _catch_fish() -> void:
 func _on_damage(amount: float, _source: String, _from: Vector3) -> void:
 	trauma = minf(1.0, trauma + amount / 30.0)
 	flinch_v += Vector3(randf_range(1.0, 2.2), 0.0, randf_range(-1.6, 1.6)) * clampf(amount / 14.0, 0.3, 1.6)
+	rig.flinch(clampf(amount / 25.0, 0.25, 1.3))
 	_rumble(0.6, 0.85, 0.22)
 	if act == "use" and amount > 8.0:
 		_end_act()
@@ -1289,9 +1512,9 @@ func _on_damage(amount: float, _source: String, _from: Vector3) -> void:
 
 func _on_died(_cause: String) -> void:
 	dead = true
+	daze_end()
 	Engine.time_scale = 1.0
-	if vm != null:
-		vm.visible = false
+	rig.visible = false
 	flashlight.visible = false
 	var t := create_tween().set_parallel(true)
 	t.tween_property(cam_pivot, "position:y", 0.25, 1.2).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
@@ -1300,9 +1523,16 @@ func _on_died(_cause: String) -> void:
 
 # ================= vehicles =================
 func enter_vehicle(v: Node) -> void:
+	hold_end()
+	daze_end()
 	in_vehicle = v
+	# the "[E] Drive ..." prompt would ride along for the whole trip (nothing scans from the seat;
+	# the vehicle plate already says how to get out)
+	interact_target = null
+	interact_text = ""
 	_end_act()
 	ads_t = 0.0
+	_ads_t_prev = 0.0
 	sprinting = false
 	collision_layer = 0
 	collision_mask = 0
@@ -1315,10 +1545,12 @@ func exit_vehicle(pos: Vector3) -> void:
 	in_vehicle = null
 	global_position = pos
 	collision_layer = 64
-	collision_mask = 1 | 2 | 4 | 32
+	collision_mask = 1 | 2 | 4 | 32 | 128
 	view_root.visible = true
 	cam.current = true
 	velocity = Vector3.ZERO
+	_snap_interp()
+	_restore_vm()
 
 # ================= camera & viewmodel =================
 func _camera(delta: float) -> void:
@@ -1337,9 +1569,20 @@ func _camera(delta: float) -> void:
 	var hs := Vector2(velocity.x, velocity.z).length()
 	var moving := is_on_floor() and hs > 0.6 and stance != "slide" and not mantling
 	bob_amt = lerpf(bob_amt, clampf(hs / 6.0, 0.0, 1.4) if moving else 0.0, 1.0 - exp(-8.0 * delta))
-	bob_t += delta * hs * 1.25
-	var bob_y := absf(sin(bob_t)) * 0.035 * bob_amt * lerpf(1.0, 0.25, ads_t)
-	cam_pivot.position.y = eye_h - land_dip * 0.16 - bob_y
+	# one footfall per half cycle of the bob: the camera dips, the weapon dips, the step sounds
+	bob_t += delta * hs * 0.55 * PI
+	var idx := int(floor((bob_t - PI * 0.5) / PI))
+	if idx != _step_idx:
+		_step_idx = idx
+		if is_on_floor() and hs > 1.0 and stance != "slide" and not mantling and on_ladder == 0:
+			_footstep()
+	var ar := ads_view()
+	var bob_y := sin(bob_t) * sin(bob_t) * 0.035 * bob_amt * lerpf(1.0, 0.25, ar)
+	# render between the last two physics positions so motion is smooth at any refresh rate
+	var lag := global_transform.basis.inverse() * (_phys_prev.lerp(_phys_cur, Engine.get_physics_interpolation_fraction()) - global_position)
+	if lag.length() > 1.5:
+		lag = Vector3.ZERO
+	cam_pivot.position = Vector3(lag.x, eye_h - land_dip * 0.16 - bob_y + lag.y, lag.z)
 	cam_pivot.rotation.x = pitch + recoil.x + flinch.x
 	var input_x := Input.get_axis("move_left", "move_right")
 	var roll_target := -input_x * deg_to_rad(0.9)
@@ -1352,156 +1595,108 @@ func _camera(delta: float) -> void:
 	var sh := trauma * trauma
 	cam.h_offset = sin(shake_t * 1.13) * cos(shake_t * 0.71) * 0.05 * sh
 	cam.v_offset = sin(shake_t * 0.93 + 1.7) * 0.05 * sh
+	rig.position = Vector3(cam.h_offset, cam.v_offset, 0.0)
 	cam.rotation = Vector3(0.0, recoil.y, cam_roll + flinch.z + sin(shake_t * 0.77) * 0.025 * sh)
-	var zoom := lerpf(1.0, _zoom(1.0), ads_t * ads_t * (3.0 - 2.0 * ads_t)) if vm_mode == "gun" else 1.0
+	if daze_t > 0.0 or _daze_attr != null:
+		_daze_view()
+	var zoom := lerpf(1.0, _zoom(1.0), ar * ar * (3.0 - 2.0 * ar)) if vm_mode == "gun" else 1.0
 	var fov := rad_to_deg(2.0 * atan(tan(deg_to_rad(base_fov) * 0.5) / zoom))
-	fov += sprint_blend * 7.0 * (1.0 - ads_t)
+	fov += sprint_view() * 7.0 * (1.0 - ar)
 	if stance == "slide":
 		fov += 6.0
 	if GameData.form == "wolf":
 		fov += 6.0
-	fov += fov_punch * (1.0 - ads_t * 0.6)
+	fov += fov_punch * (1.0 - ar * 0.6)
 	cam.fov = lerpf(cam.fov, fov, 1.0 - exp(-18.0 * delta))
-	var scoped := scoped()
-	if vm != null:
-		vm.visible = not scoped
+	rig.visible = not scoped()
+	if world != null and world.has_method("daylight"):
+		var dl := float(world.daylight())
+		var under: Variant = world.get("_under_k")
+		var cover := 0.55 if (under != null and float(under) > 0.5) else 1.0
+		# never let the gun fall into a black hole at night: a moonlit floor, warm by day
+		# at night a cool, specular-heavy moon floor so blued steel keeps its edges against the street
+		_vm_flash = maxf(0.0, _vm_flash - delta / 0.07)
+		vm_fill.light_energy = lerpf(0.62, 0.55, dl) * cover + (0.25 if flashlight.visible else 0.0) + 1.2 * _vm_flash * _vm_flash
+		vm_fill.light_specular = lerpf(1.1, 0.5, dl)
+		vm_fill.light_color = Color(0.58, 0.68, 1.0).lerp(Color(1.0, 0.9, 0.78), dl)
 
 func scoped() -> bool:
 	return vm_mode == "gun" and bool(wstats.get("scope", false)) and ads_t > 0.85
 
 func _update_viewmodel(delta: float) -> void:
-	if vm == null:
+	if rig == null or rig.model == null:
 		return
-	var t := Time.get_ticks_msec() / 1000.0
-	var hip: Vector3 = vm.get_meta("hip", Vector3(0.17, -0.15, -0.35))
-	var pos := hip
-	var rot := Vector3.ZERO
-	var e := ads_t * ads_t * (3.0 - 2.0 * ads_t)
-	var sway_amt := lerpf(1.0, 0.12, e)
-	if vm_mode == "gun":
-		var sight := vm.get_node_or_null("Gun/Sight") as Node3D
-		if sight != null:
-			var ads_pos := -sight.position + Vector3(0, 0, -float(vm.get_meta("ads_dist", 0.2)))
-			pos = hip.lerp(ads_pos, e)
-		pos += Vector3(-0.05, -0.045, 0.045) * sprint_blend
-		rot += Vector3(-0.32, 0.62, 0.38) * sprint_blend
-		if act == "reload":
-			var k := clampf(act_t / act_dur, 0.0, 1.0)
-			var rb := sin(k * PI)
-			rot += Vector3(0.28, 0.32, -0.42) * rb
-			pos += Vector3(-0.03, -0.035, 0.03) * rb
-			var mag := vm.get_node_or_null("Mag") as Node3D
-			if mag != null and not wstats.get("shell_reload", false):
-				var out := 0.0
-				if k < 0.3:
-					out = k / 0.3
-				elif k < 0.62:
-					out = 1.0
-				else:
-					out = maxf(0.0, 1.0 - (k - 0.62) / 0.25)
-				mag.position = Vector3(-0.02 * out, -0.2 * out, 0.04 * out)
-				mag.rotation = Vector3(0.6 * out, 0, 0.3 * out)
-			elif mag != null:
-				var bounce := absf(sin(k * PI * 1.0))
-				mag.position = Vector3(0, -0.06 * (1.0 - bounce), 0.02)
-		else:
-			var mag2 := vm.get_node_or_null("Mag") as Node3D
-			if mag2 != null:
-				mag2.position = mag2.position.lerp(Vector3.ZERO, 1.0 - exp(-20.0 * delta))
-				mag2.rotation = mag2.rotation.lerp(Vector3.ZERO, 1.0 - exp(-20.0 * delta))
-		if act == "swap_out":
-			var k2 := clampf(act_t / act_dur, 0.0, 1.0)
-			pos.y -= 0.3 * k2
-			rot.x -= 0.9 * k2
-		elif act == "swap_in":
-			var k3 := 1.0 - clampf(act_t / act_dur, 0.0, 1.0)
-			pos.y -= 0.3 * k3 * k3
-			rot.x -= 0.9 * k3 * k3
-		# slide / pump / bolt cycling
-		vm_cycle = maxf(0.0, vm_cycle - delta * 9.0)
-		var slide := vm.get_node_or_null("Gun/Slide") as Node3D
-		if slide != null:
-			slide.position.z = 0.035 * vm_cycle if int(winst.get("ammo", 1)) > 0 else 0.035
-		var pump := vm.get_node_or_null("Gun/Pump") as Node3D
-		if pump != null:
-			var pk := 0.0
-			if fire_cd > 0.0 and wstats.get("mode", "") == "pump":
-				var cyc := 60.0 / float(wstats.rpm)
-				var ph := 1.0 - fire_cd / cyc
-				pk = sin(clampf((ph - 0.2) / 0.6, 0.0, 1.0) * PI)
-			pump.position.z = 0.08 * pk
-		var bolt := vm.get_node_or_null("Gun/Bolt") as Node3D
-		if bolt != null:
-			var bk := 0.0
-			if fire_cd > 0.0 and wstats.get("mode", "") == "bolt":
-				var cyc2 := 60.0 / float(wstats.rpm)
-				var ph2 := 1.0 - fire_cd / cyc2
-				bk = sin(clampf((ph2 - 0.2) / 0.6, 0.0, 1.0) * PI)
-			bolt.position.z = 0.06 * bk
-			bolt.rotation.z = -0.9 * minf(1.0, bk * 2.0)
-	elif vm_mode == "melee":
-		var swing := vm.get_node_or_null("Swing") as Node3D
-		if act == "melee" and swing != null:
-			var ms: Dictionary = act_data.stats
-			var k4 := clampf(act_t / float(ms.time), 0.0, 1.0)
-			var ha := float(ms.hit_at)
-			var overhead: bool = String(act_data.get("id", "")) in ["axe", "sledge"]
-			var wind := Vector3(-0.5, 0.6, 0.8) if not overhead else Vector3(-1.3, 0.2, 0.1)
-			var strike := Vector3(0.6, -0.9, -0.6) if not overhead else Vector3(0.9, -0.1, 0.0)
-			var a: Vector3
-			var p := Vector3.ZERO
-			if k4 < ha * 0.55:
-				var w := k4 / (ha * 0.55)
-				a = Vector3.ZERO.lerp(wind, w * w * (3.0 - 2.0 * w))
-				p = Vector3(0.06, 0.05, 0.05) * w
-			elif k4 < ha:
-				var s := (k4 - ha * 0.55) / (ha * 0.45)
-				a = wind.lerp(strike, s * s)
-				p = Vector3(0.06, 0.05, 0.05).lerp(Vector3(-0.2, -0.08, -0.12), s)
-			else:
-				var r := (k4 - ha) / (1.0 - ha)
-				a = strike.lerp(Vector3.ZERO, r * r * (3.0 - 2.0 * r))
-				p = Vector3(-0.2, -0.08, -0.12).lerp(Vector3.ZERO, r)
-			swing.rotation = a
-			swing.position = p
-		elif swing != null:
-			swing.rotation = swing.rotation.lerp(Vector3.ZERO, 1.0 - exp(-12.0 * delta))
-	elif vm_mode == "item":
-		var k5 := clampf(act_t / act_dur, 0.0, 1.0)
-		if act == "throw":
-			if k5 < 0.5:
-				pos += Vector3(0.05, 0.08, 0.12) * (k5 / 0.5)
-				rot.x += 0.6 * (k5 / 0.5)
-			else:
-				var r2 := (k5 - 0.5) / 0.5
-				pos += Vector3(0.05, 0.08, 0.12).lerp(Vector3(-0.05, -0.15, -0.3), minf(1.0, r2 * 3.0))
-				rot.x += lerpf(0.6, -0.8, minf(1.0, r2 * 3.0))
-		elif act == "use":
-			pos += Vector3(0.0, sin(k5 * PI * 4.0) * 0.01, 0.0)
-			rot.z += sin(k5 * PI) * 0.4
-	# look sway, breathing, cold shivers, bob, recoil kick
-	vm_sway = vm_sway.lerp(look_delta.limit_length(1.0) * 0.07, 1.0 - exp(-9.0 * delta))
-	look_delta = look_delta.lerp(Vector2.ZERO, 1.0 - exp(-12.0 * delta))
-	pos += Vector3(-vm_sway.x * 0.35, vm_sway.y * 0.35, 0.0) * sway_amt
-	rot += Vector3(vm_sway.y * 0.5, -vm_sway.x * 0.7, -vm_sway.x * 0.4) * sway_amt
-	var breath := 0.004 * sway_amt
-	pos += Vector3(sin(t * 1.1) * breath, sin(t * 2.2) * breath * 0.7, 0.0)
-	if GameData.body_temp < 35.5:
-		var sv := (35.5 - GameData.body_temp) * 0.004
-		pos += Vector3(randf_range(-sv, sv), randf_range(-sv, sv), 0.0)
-	var bx := sin(bob_t) * 0.012 * bob_amt * sway_amt * (1.6 if sprinting else 1.0)
-	var by := -absf(cos(bob_t)) * 0.012 * bob_amt * sway_amt * (1.6 if sprinting else 1.0)
-	pos += Vector3(bx, by, 0.0)
-	rot.z += sin(bob_t) * 0.02 * bob_amt * sway_amt
-	pos.z += vm_kick
-	pos.y += vm_rise * 0.06 - land_dip * 0.03
-	rot.x += vm_rise
-	rot.z += vm_roll
-	vm_kick = lerpf(vm_kick, 0.0, 1.0 - exp(-18.0 * delta))
-	vm_rise = lerpf(vm_rise, 0.0, 1.0 - exp(-11.0 * delta))
-	vm_roll = lerpf(vm_roll, 0.0, 1.0 - exp(-9.0 * delta))
-	vm.position = pos
-	vm.rotation = rot
+	# act_t, ads_t and sprint_blend advance at the physics rate; draw them between the last two ticks
+	var k := 0.0
+	if act != "ready" and act != "fish":
+		k = act_view()
+	var cyc := -1.0
+	if _cycle_t >= 0.0:
+		_cycle_t += delta
+		if _cycle_t >= _cycle_len or vm_mode != "gun":
+			_cycle_t = -1.0
+		elif String(wstats.get("mode", "")) in ["pump", "bolt"]:
+			cyc = clampf(_cycle_t / _cycle_len, 0.0, 1.0)
+	var st := {
+		"ads": ads_view() if vm_mode == "gun" else 0.0,
+		"sprint": sprint_view(),
+		"act": act if act != "fish" else "ready",
+		"k": k,
+		"data": act_data,
+		"look": _look_acc,
+		"vel": global_transform.basis.inverse() * velocity,
+		"on_floor": is_on_floor(),
+		"crouch": stance != "stand",
+		"bob": bob_t,
+		"bob_amt": bob_amt,
+		"cyc": cyc,
+		"ammo": int(winst.get("ammo", 0)) if not winst.is_empty() else 0,
+		"cold": maxf(0.0, 35.5 - GameData.body_temp) * 0.0012,
+		"melee": act_data.get("stats", {}) if act == "melee" else {},
+		"stow": act == "melee" and GameData.can_use_guns() and not GameData.active_weapon().is_empty(),
+		"low": _low,
+	}
+	_look_acc = Vector2.ZERO
+	rig.tick(delta, st)
+
+# Lower the weapon when a wall is in the face, while mantling, on ladders and while fishing.
+func _update_low() -> void:
+	var target := 0.0
+	if mantling:
+		target = 1.0
+	elif on_ladder > 0:
+		target = 0.8
+	elif act == "fish":
+		target = 0.7
+	elif vm_mode == "gun" and ads_t < 0.5:
+		var from := cam.global_position
+		var q := PhysicsRayQueryParameters3D.create(from, from - cam.global_transform.basis.z * 0.95, 1 | 2)
+		q.exclude = [get_rid()]
+		var hit := get_world_3d().direct_space_state.intersect_ray(q)
+		if not hit.is_empty():
+			target = clampf((0.95 - from.distance_to(hit.position)) / 0.45, 0.0, 1.0)
+	_low = target
+
+# Values for this rendered frame, interpolated between the last two physics ticks (game time, so a
+# hitstop freezes them; one tick behind, like the camera). A jump bigger than any single tick can
+# make (a hard reset, or a test setting the value directly) is shown as-is.
+func ads_view() -> float:
+	if absf(ads_t - _ads_t_prev) > 0.5:
+		return ads_t
+	return lerpf(_ads_t_prev, ads_t, Engine.get_physics_interpolation_fraction())
+
+func sprint_view() -> float:
+	if absf(sprint_blend - _sprint_prev) > 0.5:
+		return sprint_blend
+	return lerpf(_sprint_prev, sprint_blend, Engine.get_physics_interpolation_fraction())
+
+func act_view() -> float:
+	var t := act_t if _act_t_prev > act_t else lerpf(_act_t_prev, act_t, Engine.get_physics_interpolation_fraction())
+	return clampf(t / act_dur, 0.0, 1.0)
+
+func _snap_interp() -> void:
+	_phys_prev = global_position
+	_phys_cur = global_position
 
 # ================= helpers =================
 func _emit_noise(r: float) -> void:
@@ -1525,7 +1720,7 @@ func current_spread() -> float:
 func act_progress() -> float:
 	if act == "ready" or act == "fish":
 		return -1.0
-	return clampf(act_t / act_dur, 0.0, 1.0)
+	return act_view()
 
 func interact_hold_progress() -> float:
 	return clampf(_padx_t / PAD_HOLD, 0.0, 1.0) if _padx_t >= 0.0 else 0.0
@@ -1544,3 +1739,4 @@ func teleport(pos: Vector3, yaw := 0.0) -> void:
 	rotation = Vector3(0, yaw, 0)
 	velocity = Vector3.ZERO
 	pitch = 0.0
+	_snap_interp()

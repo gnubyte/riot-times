@@ -1,13 +1,12 @@
 class_name ToxicBarrel
 extends Control
-# Bottom-left vitals: a rusted drum lying on its side in a glowing toxic puddle,
-# drawn by one canvas shader. Health is the glowing sludge in a glass sight-gauge
+# Bottom-left vitals: a rusted drum lying on its side, drawn by one canvas shader. Health is the glowing sludge in a glass sight-gauge
 # along the drum (green when healthy, curdling red when low), stamina a thinner
 # tube beneath. Status chips, the HP readout, level and noise are stenciled on top
-# as regular controls (HUD.gd fills them). Slime drips down the drum, leaks from
-# the bung into the puddle, and the puddle ripples and bubbles.
+# as regular controls (HUD.gd fills them). Old spills streak the paint and crust
+# the bung; nothing sits outside the drum's own silhouette.
 
-const SIZE := Vector2(470, 214)
+const SIZE := Vector2(470, 180)
 
 var art: ColorRect
 var mat: ShaderMaterial
@@ -52,7 +51,7 @@ static func _shader() -> Shader:
 	var sh := Shader.new()
 	sh.code = """
 shader_type canvas_item;
-uniform vec2 rect_size = vec2(470.0, 214.0);
+uniform vec2 rect_size = vec2(470.0, 180.0);
 uniform float hp = 1.0;
 uniform float hp_lag = 1.0;
 uniform float stam = 1.0;
@@ -88,26 +87,10 @@ void fragment() {
 	float cy = (BY0 + BY1) * 0.5;
 	float ry = (BY1 - BY0) * 0.5;
 
-	// ---------- toxic puddle (behind the drum) ----------
-	vec2 pc = vec2(250.0, 192.0);
-	vec2 pd = (p - pc) / vec2(250.0, 26.0);
-	float wob = fbm(vec2(atan(pd.y, pd.x) * 2.0, t * 0.2)) * 0.25;
-	float pr = length(pd);
-	if (pr < 1.0 + wob) {
-		float edge = smoothstep(1.0 + wob, 0.75, pr);
-		float rip = 0.5 + 0.5 * sin(pr * 38.0 - t * 2.6);
-		float rip2 = 0.5 + 0.5 * sin(length((p - vec2(52.0, 190.0)) / vec2(1.0, 0.25)) * 0.35 - t * 5.0);
-		vec3 pcol = TOX * (0.35 + rip * 0.18 + rip2 * 0.12) + vec3(0.0, 0.05, 0.0);
-		pcol += vec3(0.8, 1.0, 0.5) * pow(fbm(p * 0.06 + vec2(t * 0.3, 0.0)), 3.0) * 0.9;
-		// bubbles popping
-		vec2 bc = floor(p / vec2(18.0, 8.0));
-		float bh = hash(bc);
-		float bph = fract(t * (0.3 + bh * 0.5) + bh * 7.0);
-		vec2 bp = (bc + vec2(0.5)) * vec2(18.0, 8.0);
-		float bd = length((p - bp) / vec2(1.0, 0.6));
-		pcol += vec3(0.85, 1.0, 0.6) * smoothstep(bph * 5.0 + 1.0, bph * 5.0, bd) * step(0.88, bh) * (1.0 - bph);
-		col = over(col, vec4(pcol, edge * 0.92));
-	}
+	// ---------- soft contact shadow hugging the drum's underside ----------
+	float sh_x = smoothstep(BX0 - 30.0, BX0 + 10.0, p.x) * smoothstep(BX1 + 10.0, BX1 - 30.0, p.x);
+	float sh_y = smoothstep(BY1 + 10.0, BY1 - 4.0, p.y) * step(BY1 - 8.0, p.y);
+	col = vec4(0.0, 0.0, 0.0, sh_x * sh_y * 0.5);
 
 	// ---------- left end cap (seen at an angle) ----------
 	vec2 ed = (p - vec2(BX0, cy)) / vec2(26.0, ry);
@@ -165,18 +148,15 @@ void fragment() {
 		// dents
 		float dent = vnoise(p * 0.05 + 11.0);
 		c *= 1.0 - smoothstep(0.75, 0.9, dent) * 0.25;
-		// slime drips from the top rim (glowing, slowly creeping)
+		// old spills: dried grime streaks running down from the top rim (no glow, no
+		// moving parts, so nothing reads as a stray shape over the world)
 		float lane = floor(p.x / 14.0);
 		float lh = hash(vec2(lane, 3.0));
-		if (lh > 0.8) {
-			float len = 8.0 + (lh - 0.8) * 160.0 + sin(t * (0.3 + lh) + lane) * 4.0;
+		if (lh > 0.86) {
+			float len = 10.0 + (lh - 0.86) * 300.0;
 			float dxl = abs(fract(p.x / 14.0) - 0.5) * 14.0;
-			float w = 2.2 - (p.y - BY0) / len * 1.5;
-			if (p.y - BY0 < len && dxl < w) {
-				c = mix(c, TOX * 0.9, 0.85);
-			}
-			float tip = length(vec2(dxl, p.y - BY0 - len)) ;
-			if (tip < 2.6) c = mix(c, TOX * 1.1, 0.9);
+			float w = 2.6 - (p.y - BY0) / len * 1.8;
+			if (p.y - BY0 < len && dxl < w) c = mix(c, vec3(0.1, 0.12, 0.05) + rust * 0.25, 0.5);
 		}
 		// ---------- HP sight gauge ----------
 		if (p.x > GX0 - 4.0 && p.x < GX1 + 4.0 && p.y > GY0 - 4.0 && p.y < GY1 + 4.0) {
@@ -192,22 +172,24 @@ void fragment() {
 			vec3 glass = vec3(0.02, 0.035, 0.03);
 			float fx = (p.x - GX0) / (GX1 - GX0);
 			float edge_wob = sin(p.y * 0.7 + t * 7.0) * 0.004 + sin(t * 3.1) * 0.002;
-			vec3 liq = mix(vec3(1.0, 0.12, 0.08), TOX, smoothstep(0.22, 0.55, hp));
+			// sludge: deep toxic green, curdling to dried-blood red as health drains
+			vec3 liq = mix(vec3(0.92, 0.16, 0.08), vec3(0.47, 0.9, 0.17), smoothstep(0.22, 0.55, hp));
 			if (fx < hp + edge_wob) {
 				float sl = fbm(vec2(p.x * 0.08 - t * 1.2, p.y * 0.2));
-				vec3 lc = liq * (0.75 + sl * 0.6) * (0.75 + 0.5 * sin(3.14159 * gv));
-				// bubbles rising through the sludge
-				vec2 bc = floor(vec2(p.x / 10.0, 0.0));
+				// lit from above: bright skin on top, murky below
+				vec3 lc = liq * (0.7 + sl * 0.45) * (0.55 + 0.6 * smoothstep(1.0, 0.15, gv));
+				// slow bubbles rising through it
+				vec2 bc = floor(vec2(p.x / 12.0, 0.0));
 				float bh = hash(bc + 5.0);
-				float by = GY1 - fract(t * (0.4 + bh) + bh * 3.0) * (GY1 - GY0 + 6.0);
-				float bx = (bc.x + 0.5) * 10.0 + sin(t * 2.0 + bh * 9.0) * 2.0;
+				float by = GY1 - fract(t * (0.3 + bh * 0.6) + bh * 3.0) * (GY1 - GY0 + 6.0);
+				float bx = (bc.x + 0.5) * 12.0 + sin(t * 2.0 + bh * 9.0) * 2.0;
 				float bd = length(p - vec2(bx, by));
-				lc += vec3(0.9, 1.0, 0.8) * smoothstep(2.2, 1.2, bd) * step(0.45, bh) * 0.6;
-				// meniscus glow
-				lc += liq * smoothstep(0.012, 0.0, abs(fx - hp - edge_wob)) * 1.2;
-				glass = lc * 1.35;
+				lc += vec3(0.75, 0.9, 0.6) * smoothstep(1.9, 1.0, bd) * step(0.6, bh) * 0.3;
+				// meniscus: a hot line where the sludge ends
+				lc += liq * smoothstep(0.01, 0.0, abs(fx - hp - edge_wob)) * 0.9;
+				glass = lc * 1.08;
 			} else if (fx < hp_lag) {
-				glass = mix(glass, vec3(0.95, 0.85, 0.7), 0.35);            // recent damage ghost
+				glass = mix(glass, vec3(0.95, 0.8, 0.62), 0.42);            // recent damage ghost
 			}
 			// tick marks every 10%
 			if (abs(fract(fx * 10.0 + 0.0005) - 0.0) < 0.012 && gv < 0.28) glass = mix(glass, vec3(0.75), 0.6);
@@ -222,8 +204,10 @@ void fragment() {
 			c = vec3(0.07, 0.07, 0.065);
 			if (p.x > GX0 && p.x < GX1 && p.y > sy0 && p.y < sy1) {
 				float fx2 = (p.x - GX0) / (GX1 - GX0);
-				vec3 sc = vec3(0.02, 0.03, 0.03);
-				if (fx2 < stam) sc = vec3(0.45, 0.92, 0.85) * (0.8 + 0.4 * sin(3.14159 * (p.y - sy0) / 7.0));
+				vec3 sc = vec3(0.02, 0.025, 0.02);
+				// stamina: bone-white, burning amber when you're nearly blown
+				vec3 scol = mix(vec3(0.98, 0.62, 0.16), vec3(0.84, 0.82, 0.7), smoothstep(0.15, 0.4, stam));
+				if (fx2 < stam) sc = scol * (0.72 + 0.4 * sin(3.14159 * (p.y - sy0) / 7.0));
 				c = sc;
 			}
 		}
@@ -239,15 +223,12 @@ void fragment() {
 		c *= 0.55 + 0.45 * (1.0 - ed.x) * (0.6 + 0.4 * sin(3.14159 * (p.y - BY0) / (BY1 - BY0)));
 		if (er > 0.82) c *= 1.35;
 		if (er > 0.94) c *= 0.5;
+		// steel bung plug with a crust of dried sludge around it
 		vec2 bung = (p - vec2(BX0 - 6.0, BY1 - 28.0)) / vec2(4.0, 8.0);
-		if (length(bung) < 1.0) c = TOX * (0.8 + 0.3 * sin(t * 4.0));
+		float bl = length(bung);
+		if (bl < 1.45) c = mix(c, vec3(0.2, 0.26, 0.09), smoothstep(1.45, 1.1, bl) * 0.7);
+		if (bl < 1.0) c = vec3(0.3, 0.3, 0.27) * (0.75 + 0.5 * clamp(0.5 - bung.y * 0.5, 0.0, 1.0));
 		col = over(col, vec4(c, 1.0));
-	}
-	// leak stream from the bung into the puddle
-	float lx = BX0 - 6.0 + sin(p.y * 0.15 + t * 3.0) * 1.2;
-	if (p.y > BY1 - 22.0 && p.y < 194.0 && abs(p.x - lx) < 2.0 + (p.y - BY1) * 0.02 && !in_body) {
-		float drop = 0.7 + 0.3 * step(0.5, fract(p.y * 0.08 - t * 2.5));
-		col = over(col, vec4(TOX * drop * 1.1, 0.95));
 	}
 	COLOR = col;
 }

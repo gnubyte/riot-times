@@ -86,7 +86,8 @@ void fragment() {
 		vec3 paint = vec3(0.16, 0.19, 0.11) + (n2 - 0.5) * 0.05;
 		vec3 rust = mix(vec3(0.3, 0.13, 0.05), vec3(0.48, 0.24, 0.08), n2);
 		float edge_d = -dbox;
-		float rk = smoothstep(0.6, 0.72, n + (1.0 - smoothstep(0.0, 10.0, edge_d)) * 0.28);
+		// rust eats in from the edges; the middle, where the lettering sits, stays painted
+		float rk = smoothstep(0.6, 0.72, n + (1.0 - smoothstep(0.0, 10.0, edge_d)) * 0.28 - smoothstep(12.0, 34.0, edge_d) * 0.1);
 		vec3 c = mix(paint, rust, rk);
 		c *= 0.9 + 0.12 * fbm(vec2(sp.x * 0.4, sp.y * 0.03));
 		c *= 1.08 - (p.y / H) * 0.3;
@@ -128,9 +129,11 @@ void fragment() {
 					if (d15 < 0.7 && hgt < 6.0) g += TOX * 0.5;
 					if (d45 < 0.9 && hgt < 9.0) g += TOX * 0.7;
 					g *= 0.55 + 0.45 * (1.0 - pow(abs((p.x - mid) / ((w.z - w.x) * 0.5)), 3.0));
+					// needle: a hot tick down through the scale plus a notch on the top edge; the
+					// pin lane and the letters between them stay clear
 					float cx = abs(p.x - mid);
-					if (cx < 1.0) g = mix(g, TOX * 1.2, 0.8);
-					if (p.y - w.y < 5.0 && cx < 5.0 - (p.y - w.y)) g = TOX * 1.3;
+					if (cx < 1.0 && hgt < 11.0) g = mix(g, TOX * 1.2, 0.85);
+					if (p.y - w.y < 4.0 && cx < 4.0 - (p.y - w.y)) g = TOX * 1.3;
 				}
 				c = g;
 			}

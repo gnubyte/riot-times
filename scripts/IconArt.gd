@@ -15,15 +15,289 @@ static var _status_cache := {}
 static func icon(id: String) -> Texture2D:
 	if _cache.has(id):
 		return _cache[id]
-	var raw := _sprite(id, 0)
-	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0, 0, 0, 0))
-	_backplate(img)
-	_silhouette(img, raw, 2, 3, Color(0, 0, 0, 0.45))
-	img.blit_rect(raw, Rect2i(Vector2i.ZERO, Vector2i(S, S)), Vector2i.ZERO)
-	var tex := ImageTexture.create_from_image(img)
+	var tex: ImageTexture
+	if _snap.has(id):
+		tex = ImageTexture.create_from_image(_snap[id])
+	else:
+		var raw := _sprite(id, 0)
+		var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
+		img.fill(Color(0, 0, 0, 0))
+		_backplate(img)
+		_silhouette(img, raw, 2, 3, Color(0, 0, 0, 0.45))
+		# blend, not blit: a blit copies the sprite's transparent pixels too and wipes the plate
+		img.blend_rect(raw, Rect2i(Vector2i.ZERO, Vector2i(S, S)), Vector2i.ZERO)
+		# mipmaps keep the art clean when a list row shows it at ~26 px
+		# (controls opt in with TEXTURE_FILTER_LINEAR_WITH_MIPMAPS; big views stay NEAREST)
+		img.generate_mipmaps()
+		tex = ImageTexture.create_from_image(img)
 	_cache[id] = tex
 	return tex
+
+# True once `id` shows the baked render (a wide, lit image, no backplate) instead of
+# the square pixel sprite; layouts give those a wider slot.
+static func is_render(id: String) -> bool:
+	return _snap.has(id)
+
+# Spec-sheet image: the weapon render, or for everything else the pixel sprite doubled
+# with Scale2x, so the big view keeps the hand-painted shapes with smoothed edges
+# instead of blowing them up into blocks.
+static var _hero_cache := {}
+static func hero(id: String) -> Texture2D:
+	if _snap.has(id):
+		return icon(id)
+	if _hero_cache.has(id):
+		return _hero_cache[id]
+	# the bare sprite (no backplate): the frame's rarity glow shows round it
+	var src := (eat_frame(id, 0) as ImageTexture).get_image()
+	var tex := ImageTexture.create_from_image(_scale2x(src))
+	_hero_cache[id] = tex
+	return tex
+
+# Scale2x (EPX): doubles pixel art, rounding off stair-stepped diagonals.
+static func _scale2x(src_img: Image) -> Image:
+	var s := src_img.duplicate() as Image
+	s.clear_mipmaps()
+	s.convert(Image.FORMAT_RGBA8)
+	var w := s.get_width()
+	var h := s.get_height()
+	var d := s.get_data()
+	var out := PackedByteArray()
+	out.resize(w * h * 16)
+	for y in h:
+		for x in w:
+			var p := d.decode_u32((y * w + x) * 4)
+			var a := d.decode_u32((maxi(y - 1, 0) * w + x) * 4)
+			var b := d.decode_u32((y * w + mini(x + 1, w - 1)) * 4)
+			var c := d.decode_u32((y * w + maxi(x - 1, 0)) * 4)
+			var e := d.decode_u32((mini(y + 1, h - 1) * w + x) * 4)
+			var o := (y * 2 * w * 2 + x * 2) * 4
+			out.encode_u32(o, a if (c == a and c != e and a != b) else p)
+			out.encode_u32(o + 4, b if (a == b and a != c and b != e) else p)
+			o += w * 2 * 4
+			out.encode_u32(o, c if (e == c and e != b and c != a) else p)
+			out.encode_u32(o + 4, e if (b == e and b != a and e != c) else p)
+	return Image.create_from_data(w * 2, h * 2, false, Image.FORMAT_RGBA8, out)
+
+# Flat white mask of an item's sprite cropped to its opaque bounds. The HUD tints it
+# like a spray-painted stencil, so it stays clean at any scale (mipmapped, linear).
+static var _sil_cache := {}
+static func silhouette(id: String) -> Texture2D:
+	if _snap_sil.has(id):
+		return _snap_sil[id]
+	if _sil_cache.has(id):
+		return _sil_cache[id]
+	var raw := _sprite(id, 0)
+	var used := raw.get_used_rect()
+	var img := Image.create(maxi(1, used.size.x), maxi(1, used.size.y), false, Image.FORMAT_RGBA8)
+	img.fill(Color(1, 1, 1, 0))
+	for y in used.size.y:
+		for x in used.size.x:
+			if raw.get_pixel(used.position.x + x, used.position.y + y).a > 0.5:
+				img.set_pixel(x, y, Color(1, 1, 1, 1))
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_sil_cache[id] = tex
+	return tex
+
+# ================================================================
+# weapon renders
+# ================================================================
+# The guns as they look in your hands: each first-person model (Viewmodels.build, the
+# same prototype the game equips, built with the normal projection the way GunDump's
+# sheets are) is shot once in an orthographic profile in an off-screen SubViewport
+# while the loading screen is up, hands hidden, under a warm key, a cool rim and a
+# dusty bounce. That gives the menus a lit hero image and the HUD a crisp silhouette
+# for its spray stencil. Textures already handed out are swapped in place (the same
+# ImageTexture), and the pixel sprites stand in until then, or when no bake ran.
+const SNAP_IDS := ["pistol", "revolver", "smg", "ar", "shotgun", "dmr", "sniper", "lmg", "crossbow"]
+const SNAP_MELEE := ["knife", "machete", "wrench", "bat", "axe", "sledge"]
+const SNAP_W := 320              # hero image (rendered at 2x, then downsampled)
+const SNAP_H := 128
+const SIL_W := 256               # HUD stencil (shown at ~126 x 40)
+const SIL_H := 84
+static var _snap := {}           # id -> Image, lit render on transparent
+static var _snap_sil := {}       # id -> ImageTexture, white silhouette with a sprayed edge
+static var _bake_state := 0      # 0 idle, 1 running, 2 done
+
+static func bake_running() -> bool:
+	return _bake_state == 1
+
+static func bake_weapons(tree: SceneTree) -> void:
+	if _bake_state != 0 or tree == null or tree.root == null:
+		return
+	_bake_state = 1
+	# never add to the root while it is still setting up its own children
+	await tree.process_frame
+	var vp := SubViewport.new()
+	vp.size = Vector2i(SNAP_W * 2, SNAP_H * 2)
+	vp.own_world_3d = true
+	vp.transparent_bg = true
+	vp.msaa_3d = Viewport.MSAA_4X
+	vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	tree.root.add_child(vp)
+	var we := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_CLEAR_COLOR
+	env.background_color = Color(0, 0, 0, 0)
+	# a dusty sky the steel can reflect (not drawn: the background stays clear)
+	var sky := Sky.new()
+	var sm := ProceduralSkyMaterial.new()
+	sm.sky_top_color = Color(0.42, 0.44, 0.4)
+	sm.sky_horizon_color = Color(0.74, 0.68, 0.55)
+	sm.ground_bottom_color = Color(0.16, 0.14, 0.11)
+	sm.ground_horizon_color = Color(0.5, 0.45, 0.36)
+	sky.sky_material = sm
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.75
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	we.environment = env
+	vp.add_child(we)
+	# camera on the gun's left (-X), the side the player sees; the image is mirrored after
+	env.tonemap_exposure = 1.15
+	for l in [[Color(1.0, 0.92, 0.8), 2.0, Vector3(-1.0, 1.25, 0.45)],      # warm key, high over the shoulder
+			[Color(0.6, 0.76, 1.0), 1.4, Vector3(0.9, 0.55, -0.9)],      # cool rim from behind
+			[Color(0.86, 0.62, 0.4), 0.5, Vector3(-0.5, -1.0, 0.1)]]:    # dusty bounce from below
+		var dl := DirectionalLight3D.new()
+		dl.light_color = l[0]
+		dl.light_energy = l[1]
+		vp.add_child(dl)
+		dl.look_at_from_position(l[2], Vector3.ZERO, Vector3.UP if absf((l[2] as Vector3).normalized().y) < 0.95 else Vector3.BACK)
+	var cam := Camera3D.new()
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	cam.near = 0.05
+	cam.far = 20.0
+	vp.add_child(cam)
+	cam.current = true
+	for id in SNAP_IDS + SNAP_MELEE:
+		if not is_instance_valid(vp):
+			break
+		var prev := Viewmodels.fov_on
+		Viewmodels.fov_on = false
+		var e := {"id": id, "rarity": 0, "level": 1}
+		var m: Node3D = Viewmodels.build(e) if id in SNAP_IDS else Viewmodels.build_melee(e)
+		Viewmodels.fov_on = prev
+		# no hands, and no hanging rags: they read as a stray tail at icon size
+		for n in m.find_children("*", "Node3D", true, false):
+			var nm := String(n.name)
+			if nm in ["RH", "LH", "LHP"] or nm.begins_with("Dangle") or nm.begins_with("Tail"):
+				(n as Node3D).visible = false
+		vp.add_child(m)
+		var box := AABB()
+		var first := true
+		for mi in m.find_children("*", "MeshInstance3D", true, false):
+			var gi := mi as MeshInstance3D
+			if gi.mesh == null or not gi.is_visible_in_tree():
+				continue
+			var bb: AABB = gi.global_transform * gi.get_aabb()
+			box = bb if first else box.merge(bb)
+			first = false
+		var c := box.get_center()
+		cam.size = maxf(box.size.y * 1.08, box.size.z * 1.05 / (float(SNAP_W) / float(SNAP_H)))
+		cam.look_at_from_position(c + Vector3(-3.0, 0.0, 0.0), c, Vector3.UP)
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		await tree.process_frame
+		await RenderingServer.frame_post_draw
+		if not is_instance_valid(vp):
+			break
+		var shot := vp.get_texture().get_image()
+		m.queue_free()
+		if shot == null or shot.is_empty():
+			continue
+		shot.convert(Image.FORMAT_RGBA8)
+		shot.flip_x()                 # muzzle to the right, like every other weapon icon
+		_store_snap(id, shot)
+	if is_instance_valid(vp):
+		vp.queue_free()
+	_bake_state = 2
+
+# Crop a 2x render to the gun, fit it into the hero frame and the stencil, and swap
+# both into any texture already handed out.
+static func _store_snap(id: String, shot: Image) -> void:
+	var used := shot.get_used_rect()
+	if used.size.x < 8 or used.size.y < 4:
+		return
+	var src := shot.get_region(used.grow(2).intersection(Rect2i(Vector2i.ZERO, shot.get_size())))
+	# hero: fit 94% of the frame, Lanczos down from 2x
+	var hero := _grade_render(_fit(src, SNAP_W, SNAP_H, 0.96))
+	hero.generate_mipmaps()
+	_snap[id] = hero
+	if _cache.has(id):
+		(_cache[id] as ImageTexture).set_image(hero)
+	# stencil: hard mask from the alpha, then a faint overspray halo and grit
+	var mask := Image.create(src.get_width(), src.get_height(), false, Image.FORMAT_RGBA8)
+	for y in src.get_height():
+		for x in src.get_width():
+			mask.set_pixel(x, y, Color(1, 1, 1, 1.0 if src.get_pixel(x, y).a > 0.45 else 0.0))
+	var sil := _fit(mask, SIL_W, SIL_H, 0.96)
+	var halo := sil.duplicate() as Image
+	halo.resize(int(SIL_W / 6.0), int(SIL_H / 6.0), Image.INTERPOLATE_BILINEAR)
+	halo.resize(SIL_W, SIL_H, Image.INTERPOLATE_BILINEAR)
+	for y in SIL_H:
+		for x in SIL_W:
+			var a := sil.get_pixel(x, y).a
+			var grit := _hash(x, y, 91)
+			if a > 0.5:
+				a *= 0.82 + 0.18 * grit             # uneven coat
+			else:
+				var o := halo.get_pixel(x, y).a
+				a = maxf(a, o * 0.35 * (1.0 if grit > 0.55 else 0.25))
+			sil.set_pixel(x, y, Color(1, 1, 1, a))
+	sil.generate_mipmaps()
+	var st := ImageTexture.create_from_image(sil)
+	_snap_sil[id] = st
+	if _sil_cache.has(id):
+		(_sil_cache[id] as ImageTexture).set_image(sil)
+
+# Icon grade for a weapon render so it reads at list size: lifted midtones, a warm rim
+# light along the top edges (light from above), and a 1 px dark keyline round the
+# outline so the gun separates from any chip or tray behind it.
+static func _grade_render(img: Image) -> Image:
+	var w := img.get_width()
+	var h := img.get_height()
+	var src := img.duplicate() as Image
+	var rim := Color(1.0, 0.86, 0.62)
+	for y in h:
+		for x in w:
+			var c := src.get_pixel(x, y)
+			if c.a < 0.04:
+				# keyline: a transparent pixel touching the gun
+				var near := 0.0
+				for o in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var q: Vector2i = Vector2i(x, y) + o
+					if q.x >= 0 and q.y >= 0 and q.x < w and q.y < h:
+						near = maxf(near, src.get_pixel(q.x, q.y).a)
+				if near > 0.3:
+					img.set_pixel(x, y, Color(0.035, 0.03, 0.025, 0.8 * near))
+				continue
+			var r := pow(c.r, 0.82) * 1.1
+			var g := pow(c.g, 0.82) * 1.1
+			var b := pow(c.b, 0.82) * 1.1
+			# rim: open space a few px above (and a little to the left) = a lit top edge
+			var above := 1.0
+			if y >= 3:
+				above = src.get_pixel(x, y - 3).a
+				if x >= 2:
+					above = minf(above, src.get_pixel(x - 2, y - 3).a)
+			var k := clampf(1.0 - above, 0.0, 1.0) * 0.38
+			r = lerpf(r, rim.r, k)
+			g = lerpf(g, rim.g, k)
+			b = lerpf(b, rim.b, k)
+			img.set_pixel(x, y, Color(clampf(r, 0.0, 1.0), clampf(g, 0.0, 1.0), clampf(b, 0.0, 1.0), c.a))
+	return img
+
+# Scale an image to fit `fill` of a w x h canvas (aspect kept), centred on transparent.
+static func _fit(src: Image, w: int, h: int, fill: float) -> Image:
+	var k := minf(w * fill / src.get_width(), h * fill / src.get_height())
+	var sw := maxi(1, int(round(src.get_width() * k)))
+	var sh := maxi(1, int(round(src.get_height() * k)))
+	var s := src.duplicate() as Image
+	s.resize(sw, sh, Image.INTERPOLATE_LANCZOS)
+	var out := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	out.fill(Color(0, 0, 0, 0))
+	out.blit_rect(s, Rect2i(Vector2i.ZERO, Vector2i(sw, sh)), Vector2i(int((w - sw) * 0.5), int((h - sh) * 0.5)))
+	return out
 
 # Raw sprite (no backplate) for the eat/drink animation frames.
 static func eat_frame(id: String, bites: int) -> Texture2D:
@@ -158,15 +432,16 @@ static func _steam(img: Image, x: float, y0: int, y1: int, col: Color) -> void:
 
 # Riveted mounting plate every icon sits on.
 static func _backplate(img: Image) -> void:
-	_rrect(img, 2, 2, 61, 61, 6, Color(0.10, 0.085, 0.068, 0.97))
-	_rrect(img, 3, 3, 60, 60, 5, Color(0.13, 0.108, 0.086, 0.97))
+	# mid-tone primer steel: dark gear (gun metal, leather, black cloth) reads on it at row size
+	_rrect(img, 2, 2, 61, 61, 6, Color(0.13, 0.12, 0.1, 0.97))
+	_rrect(img, 3, 3, 60, 60, 5, Color(0.25, 0.235, 0.2, 0.97))
 	# top inner light, bottom inner shade
 	for x in range(5, 59):
-		img.set_pixel(x, 3, Color(0.32, 0.26, 0.18, 0.55))
-		img.set_pixel(x, 60, Color(0.02, 0.015, 0.01, 0.5))
+		img.set_pixel(x, 3, Color(0.46, 0.42, 0.34, 0.6))
+		img.set_pixel(x, 60, Color(0.05, 0.04, 0.03, 0.55))
 	for y in range(5, 59):
-		img.set_pixel(3, y, Color(0.30, 0.24, 0.17, 0.4))
-		img.set_pixel(60, y, Color(0.02, 0.015, 0.01, 0.5))
+		img.set_pixel(3, y, Color(0.42, 0.38, 0.3, 0.45))
+		img.set_pixel(60, y, Color(0.05, 0.04, 0.03, 0.55))
 	# corner rivets
 	for corner in [[7, 7], [56, 7], [7, 56], [56, 56]]:
 		var cx: int = corner[0]
@@ -949,87 +1224,280 @@ static func _crate(img: Image) -> void:
 # ================================================================
 # weapons / melee / armor (silhouettes with tone + accents)
 # ================================================================
+# Firearms are side views, muzzle right: shaded gunmetal (lit top edge, dark
+# underside), wood or polymer furniture, real sights and magazines, and the
+# scavenger touches — tape wraps, cloth repairs, rust bloom.
+const GUN_D := Color(0.17, 0.18, 0.2)
+const GUN_M := Color(0.31, 0.32, 0.35)
+const GUN_L := Color(0.49, 0.5, 0.54)
+const WOOD_D := Color(0.3, 0.17, 0.08)
+const WOOD_M := Color(0.47, 0.28, 0.12)
+const WOOD_L := Color(0.62, 0.4, 0.18)
+const POLY := Color(0.15, 0.15, 0.14)
+const OD := Color(0.31, 0.34, 0.19)
+const TAPE := Color(0.62, 0.58, 0.46)
+const RUSTC := Color(0.55, 0.26, 0.1)
+const GLASS := Color(0.55, 0.86, 0.96)
+
+# shaded strip: highlight along the top, shadow along the bottom
+static func _sh(img: Image, x0: int, y0: int, x1: int, y1: int, c: Color) -> void:
+	_r(img, x0, y0, x1, y1, c)
+	_r(img, x0, y0, x1, y0, c.lightened(0.3))
+	if y1 - y0 >= 2:
+		_r(img, x0, y1, x1, y1, c.darkened(0.42))
+
+static func _quad(img: Image, a: Vector2, b: Vector2, c: Vector2, d: Vector2, col: Color) -> void:
+	_tri(img, a, b, c, col)
+	_tri(img, a, c, d, col)
+
+static func _hash(x: int, y: int, s: int) -> float:
+	var n := (x * 374761393 + y * 668265263 + s * 982451653) & 0x7fffffff
+	n = ((n ^ (n >> 13)) * 1274126177) & 0x7fffffff
+	return float((n ^ (n >> 16)) & 0xffff) / 65535.0
+
+# deterministic rust / wear specks over pixels already painted inside the rect
+static func _wear(img: Image, x0: int, y0: int, x1: int, y1: int, col: Color, density: float, seed: int) -> void:
+	for y in range(maxi(y0, 0), mini(y1, S - 1) + 1):
+		for x in range(maxi(x0, 0), mini(x1, S - 1) + 1):
+			if img.get_pixel(x, y).a > 0.5 and _hash(x, y, seed) < density:
+				img.set_pixel(x, y, col)
+
+static func _guard(img: Image, x0: int, y0: int, x1: int, y1: int) -> void:
+	_ln(img, x0, y0, x0 + 1, y1, GUN_D, 1.0)
+	_ln(img, x0 + 1, y1, x1, y1, GUN_D, 1.0)
+	_ln(img, x1, y1, x1, y0, GUN_D, 1.0)
+	_px(img, x0 + 2, y0 + 1, GUN_L)          # trigger blade
+
 static func _weapon(img: Image, id: String) -> void:
 	match id:
-		"pistol", "revolver":
-			_r(img, 14, 22, 46, 30, Color(0.38, 0.39, 0.43))
-			_r(img, 14, 22, 46, 24, Color(0.55, 0.56, 0.6))
-			_rrect(img, 16, 30, 28, 46, 2, Color(0.3, 0.2, 0.1))
-			_r(img, 18, 32, 20, 44, Color(0.42, 0.29, 0.15))
-			_r(img, 20, 26, 44, 28, Color(0.2, 0.2, 0.24))
-			if id == "revolver":
-				_ell(img, 22, 26, 5, 5, Color(0.25, 0.25, 0.3))
-				_ell(img, 22, 26, 2, 2, Color(0.45, 0.46, 0.5))
-			else:
-				_r(img, 32, 30, 40, 42, Color(0.2, 0.2, 0.24))
+		"pistol":
+			_sh(img, 17, 20, 46, 27, GUN_M)                       # slide
+			for k in 4:
+				_r(img, 19 + k * 2, 21, 19 + k * 2, 25, GUN_D)       # rear serrations
+			_r(img, 34, 22, 38, 23, GUN_D)                        # ejection port
+			_r(img, 18, 18, 20, 19, GUN_D)                        # rear sight
+			_r(img, 43, 18, 44, 19, GUN_D)                        # front sight
+			_r(img, 46, 22, 48, 25, GUN_D)                        # muzzle
+			_r(img, 22, 27, 45, 30, GUN_D)                        # frame
+			_r(img, 38, 28, 45, 28, GUN_M)                        # rail
+			_quad(img, Vector2(21, 30), Vector2(31, 30), Vector2(28, 47), Vector2(17, 46), POLY)
+			_wear(img, 18, 32, 29, 45, POLY.lightened(0.14), 0.3, 3)   # stippled grip
+			_r(img, 17, 45, 28, 47, GUN_M)                        # mag base
+			_guard(img, 31, 30, 37, 35)
+			_wear(img, 17, 20, 46, 27, RUSTC, 0.05, 5)
+		"revolver":
+			_sh(img, 31, 21, 56, 26, GUN_L)                       # barrel
+			_r(img, 31, 20, 55, 20, GUN_M)                        # top rib
+			_r(img, 53, 18, 54, 19, GUN_D)                        # front sight
+			_r(img, 31, 26, 50, 27, GUN_M)                        # ejector housing
+			_sh(img, 22, 19, 31, 31, GUN_M)                       # cylinder
+			for k in 3:
+				_r(img, 24 + k * 3, 21, 24 + k * 3, 29, GUN_D)       # flutes
+			_r(img, 17, 22, 22, 31, GUN_M)                        # frame
+			_r(img, 15, 18, 18, 22, GUN_D)                        # hammer spur
+			_quad(img, Vector2(17, 30), Vector2(25, 31), Vector2(22, 47), Vector2(12, 45), WOOD_M)
+			_ln(img, 18, 32, 14, 44, WOOD_L, 1.0)
+			_ln(img, 22, 33, 20, 45, WOOD_D, 1.0)
+			_ell(img, 18, 38, 1.2, 1.2, GUN_L)                    # grip screw
+			_guard(img, 25, 31, 30, 36)
+			_wear(img, 31, 20, 56, 27, RUSTC, 0.04, 9)
 		"smg":
-			_r(img, 8, 24, 52, 32, Color(0.36, 0.37, 0.41))
-			_r(img, 8, 24, 52, 26, Color(0.5, 0.51, 0.55))
-			_r(img, 44, 20, 48, 38, Color(0.25, 0.25, 0.29))
-			_rrect(img, 18, 32, 28, 48, 2, Color(0.3, 0.2, 0.1))
-			_r(img, 28, 32, 36, 46, Color(0.22, 0.22, 0.26))
-			_r(img, 24, 32, 27, 44, Color(0.3, 0.3, 0.34))
+			_ln(img, 4, 24, 18, 24, GUN_D, 2.0)                    # wire stock
+			_ln(img, 4, 33, 18, 30, GUN_D, 2.0)
+			_r(img, 3, 23, 5, 34, GUN_D)
+			_sh(img, 18, 21, 44, 31, GUN_M)                       # stamped receiver
+			for k in 5:
+				_r(img, 21 + k * 4, 23, 22 + k * 4, 24, GUN_D)       # vents
+			_r(img, 30, 21, 32, 31, TAPE)                         # tape wrap
+			_r(img, 30, 21, 32, 21, TAPE.lightened(0.2))
+			_r(img, 36, 18, 38, 20, GUN_D)                        # cocking knob
+			_r(img, 20, 19, 22, 20, GUN_D)                        # rear sight
+			_r(img, 41, 19, 42, 20, GUN_D)                        # front sight
+			_sh(img, 44, 23, 54, 28, GUN_D)                       # barrel shroud
+			for k in 4:
+				_px(img, 46 + k * 2, 25, GUN_M)
+			_quad(img, Vector2(24, 31), Vector2(31, 31), Vector2(30, 49), Vector2(23, 49), GUN_D)   # mag in grip
+			_r(img, 25, 33, 25, 46, GUN_M)
+			_r(img, 22, 48, 31, 50, GUN_M)
+			_r(img, 38, 31, 41, 37, POLY)                         # front strap
+			_guard(img, 31, 31, 36, 35)
+		"ar":
+			_quad(img, Vector2(4, 25), Vector2(17, 25), Vector2(17, 31), Vector2(4, 36), WOOD_M)   # stock
+			_r(img, 4, 25, 17, 25, WOOD_L)
+			_ln(img, 6, 29, 15, 28, WOOD_D, 1.0)
+			_r(img, 3, 25, 4, 36, POLY)                           # butt pad
+			_sh(img, 17, 24, 36, 31, GUN_M)                       # receiver
+			_r(img, 18, 22, 35, 23, GUN_L)                        # top cover
+			_r(img, 26, 26, 30, 27, GUN_D)                        # ejection port
+			_r(img, 33, 20, 34, 21, GUN_D)                        # rear sight
+			_sh(img, 37, 25, 48, 30, WOOD_M)                      # handguard
+			_r(img, 37, 23, 50, 24, GUN_D)                        # gas tube
+			_r(img, 41, 25, 42, 30, TAPE)                         # tape wrap
+			_sh(img, 48, 26, 57, 28, GUN_D)                       # barrel
+			_r(img, 52, 21, 53, 25, GUN_D)                        # front sight post
+			_r(img, 57, 25, 60, 29, GUN_D)                        # muzzle brake
+			_px(img, 58, 27, GUN_L)
+			_quad(img, Vector2(21, 31), Vector2(26, 31), Vector2(24, 41), Vector2(19, 41), POLY)   # grip
+			_guard(img, 26, 31, 29, 34)
+			_quad(img, Vector2(29, 31), Vector2(35, 31), Vector2(38, 43), Vector2(32, 45), GUN_D)   # banana mag
+			_ln(img, 30, 32, 33, 44, GUN_M, 1.0)
+			_wear(img, 17, 22, 36, 31, RUSTC, 0.07, 11)
 		"shotgun":
-			_r(img, 4, 24, 42, 30, Color(0.3, 0.31, 0.34))
-			_r(img, 4, 24, 42, 25, Color(0.45, 0.46, 0.5))
-			_rrect(img, 14, 30, 44, 46, 3, Color(0.35, 0.22, 0.1))
-			_r(img, 42, 26, 58, 32, Color(0.3, 0.31, 0.34))
-			_r(img, 14, 28, 18, 46, Color(0.42, 0.27, 0.13))
-			_r(img, 44, 30, 46, 44, Color(0.26, 0.27, 0.3))
-		"sniper", "dmr":
-			_r(img, 2, 26, 56, 32, Color(0.36, 0.37, 0.41))
-			_r(img, 2, 26, 56, 27, Color(0.5, 0.51, 0.55))
-			_rrect(img, 4, 32, 22, 44, 2, Color(0.32, 0.2, 0.1))
-			_rrect(img, 20, 18, 34, 26, 2, Color(0.2, 0.2, 0.24))
-			_ell_o(img, 27, 22, 5, 3, Color(0.5, 0.7, 0.8))
-			_r(img, 30, 32, 40, 40, Color(0.26, 0.27, 0.3))
+			_quad(img, Vector2(2, 26), Vector2(18, 25), Vector2(18, 31), Vector2(2, 35), WOOD_M)   # stock
+			_r(img, 2, 26, 18, 26, WOOD_L)
+			_ln(img, 5, 30, 14, 28, WOOD_D, 1.0)
+			_tri(img, Vector2(13, 31), Vector2(19, 31), Vector2(12, 38), WOOD_M)   # wrist
+			_r(img, 1, 26, 2, 35, Color(0.12, 0.1, 0.08))          # recoil pad
+			_r(img, 8, 26, 10, 32, TAPE)                          # tape repair
+			_sh(img, 18, 23, 31, 31, GUN_M)                       # receiver
+			_r(img, 22, 25, 27, 26, GUN_D)
+			_sh(img, 31, 23, 60, 26, GUN_L)                       # barrel
+			_r(img, 31, 27, 52, 29, GUN_D)                        # magazine tube
+			_px(img, 59, 22, Color(0.92, 0.86, 0.6))               # bead
+			_sh(img, 34, 26, 47, 31, WOOD_M)                      # pump
+			for k in 6:
+				_r(img, 35 + k * 2, 27, 35 + k * 2, 30, WOOD_D)
+			_guard(img, 20, 31, 25, 34)
+			_wear(img, 31, 23, 60, 29, RUSTC, 0.08, 7)
+		"dmr":
+			_quad(img, Vector2(3, 24), Vector2(16, 25), Vector2(16, 31), Vector2(3, 37), POLY)   # stock
+			_r(img, 6, 22, 13, 24, POLY)                          # cheek riser
+			_r(img, 2, 24, 3, 37, GUN_D)
+			_sh(img, 16, 24, 34, 31, GUN_M)                       # receiver
+			_r(img, 16, 22, 34, 23, GUN_D)                        # rail
+			_sh(img, 19, 16, 33, 20, GUN_D)                       # scope
+			_r(img, 31, 15, 35, 21, GUN_D)
+			_r(img, 17, 16, 19, 20, GUN_D)
+			_px(img, 35, 17, GLASS)
+			_px(img, 35, 18, GLASS.darkened(0.35))
+			_r(img, 22, 20, 23, 21, GUN_M)
+			_r(img, 29, 20, 30, 21, GUN_M)
+			_sh(img, 34, 24, 47, 30, OD)                          # olive handguard
+			_sh(img, 47, 26, 60, 28, GUN_D)                       # barrel
+			_r(img, 58, 25, 61, 29, GUN_D)                        # flash hider
+			_r(img, 26, 31, 31, 40, GUN_D)                        # box mag
+			_r(img, 27, 32, 27, 39, GUN_M)
+			_quad(img, Vector2(19, 31), Vector2(24, 31), Vector2(22, 40), Vector2(17, 40), POLY)
+			_wear(img, 34, 24, 47, 30, OD.darkened(0.3), 0.12, 13)
+		"sniper":
+			_quad(img, Vector2(2, 25), Vector2(14, 27), Vector2(14, 33), Vector2(2, 38), WOOD_M)   # butt
+			_r(img, 1, 25, 2, 38, Color(0.12, 0.1, 0.08))
+			_r(img, 14, 28, 44, 33, WOOD_M)                       # stock body / forend
+			_r(img, 14, 28, 44, 28, WOOD_L)
+			_r(img, 14, 33, 44, 33, WOOD_D)
+			_ln(img, 26, 31, 42, 30, WOOD_D, 1.0)
+			_tri(img, Vector2(14, 33), Vector2(20, 33), Vector2(14, 38), WOOD_M)   # wrist
+			_sh(img, 20, 25, 34, 28, GUN_M)                       # action
+			_sh(img, 34, 26, 61, 27, GUN_D)                       # long barrel
+			_r(img, 48, 25, 51, 28, TAPE)                         # cloth wrap
+			_ln(img, 24, 28, 22, 33, GUN_L, 1.0)                   # bolt handle
+			_ell(img, 22, 33, 1.3, 1.3, GUN_L)
+			_sh(img, 19, 17, 37, 21, GUN_D)                       # scope tube
+			_r(img, 35, 15, 40, 23, GUN_D)                        # objective bell
+			_r(img, 16, 16, 19, 22, GUN_D)                        # eyepiece
+			_px(img, 40, 17, GLASS)
+			_px(img, 40, 18, GLASS)
+			_px(img, 40, 19, GLASS.darkened(0.35))
+			_r(img, 23, 22, 24, 24, GUN_M)                        # rings
+			_r(img, 31, 22, 32, 24, GUN_M)
+			_wear(img, 14, 28, 44, 33, WOOD_D, 0.06, 17)
 		"lmg":
-			_r(img, 2, 24, 58, 32, Color(0.32, 0.33, 0.36))
-			_r(img, 2, 24, 58, 25, Color(0.44, 0.45, 0.5))
-			_rrect(img, 6, 32, 24, 46, 2, Color(0.3, 0.2, 0.1))
-			_ell(img, 34, 38, 9, 8, Color(0.25, 0.26, 0.3)) # drum
-			_ell(img, 34, 36, 5, 4, Color(0.4, 0.41, 0.46))
-			_r(img, 26, 18, 30, 24, Color(0.25, 0.26, 0.3))
+			_quad(img, Vector2(2, 23), Vector2(14, 24), Vector2(14, 32), Vector2(2, 36), POLY)   # stock
+			_r(img, 1, 23, 2, 36, GUN_D)
+			_sh(img, 14, 22, 40, 32, GUN_M)                       # receiver
+			_r(img, 16, 20, 38, 21, GUN_D)                        # feed cover
+			_ln(img, 24, 20, 26, 16, GUN_D, 1.5)                   # carry handle
+			_ln(img, 26, 16, 34, 16, GUN_D, 1.5)
+			_ln(img, 34, 16, 36, 20, GUN_D, 1.5)
+			_sh(img, 40, 23, 52, 30, GUN_D)                       # heat shield
+			for k in 4:
+				_r(img, 42 + k * 3, 25, 43 + k * 3, 27, Color(0.04, 0.04, 0.04))
+			_sh(img, 52, 25, 60, 27, GUN_D)                       # barrel
+			_r(img, 59, 24, 61, 28, GUN_D)
+			_rrect(img, 20, 32, 34, 45, 1, OD)                    # ammo box
+			_r(img, 20, 32, 34, 32, OD.lightened(0.25))
+			_r(img, 22, 37, 32, 38, OD.darkened(0.3))
+			for k in 4:
+				_r(img, 34 + k, 31 - k, 35 + k, 32 - k, Color(0.85, 0.68, 0.25))   # belt
+			_quad(img, Vector2(14, 32), Vector2(19, 32), Vector2(17, 41), Vector2(12, 41), POLY)
+			_ln(img, 50, 30, 45, 44, GUN_D, 1.5)                   # bipod
+			_ln(img, 50, 30, 55, 44, GUN_D, 1.5)
+			_wear(img, 14, 22, 40, 32, RUSTC, 0.06, 19)
 		"crossbow":
-			_ln(img, 8, 34, 52, 30, WOOD, 4.0)
-			_ln(img, 50, 30, 56, 24, Color(0.55, 0.56, 0.6), 2.0)
-			_ln(img, 50, 8, 50, 50, Color(0.6, 0.6, 0.65), 2.0) # bow arms
-			_ln(img, 50, 8, 18, 32, Color(0.85, 0.85, 0.8), 1.0) # string
-			_ln(img, 50, 50, 18, 33, Color(0.85, 0.85, 0.8), 1.0)
-			_r(img, 44, 30, 50, 36, Color(0.35, 0.36, 0.4))
+			_ln(img, 6, 37, 40, 31, WOOD_M, 4.0)                   # stock
+			_ln(img, 6, 36, 40, 30, WOOD_L, 1.0)
+			_quad(img, Vector2(16, 35), Vector2(21, 34), Vector2(19, 43), Vector2(14, 43), POLY)
+			_r(img, 22, 29, 46, 31, GUN_M)                        # rail
+			_ln(img, 46, 30, 45, 18, GUN_L, 2.0)                   # limbs
+			_ln(img, 45, 18, 41, 10, GUN_L, 2.0)
+			_ln(img, 46, 31, 45, 43, GUN_L, 2.0)
+			_ln(img, 45, 43, 41, 51, GUN_L, 2.0)
+			_ln(img, 41, 10, 24, 30, Color(0.86, 0.85, 0.77), 1.0) # string
+			_ln(img, 41, 51, 24, 31, Color(0.86, 0.85, 0.77), 1.0)
+			_ln(img, 24, 28, 56, 28, Color(0.62, 0.44, 0.22), 1.0) # loaded bolt
+			_tri(img, Vector2(56, 26), Vector2(60, 28), Vector2(56, 30), GUN_L)
+			_r(img, 30, 25, 34, 27, GUN_D)                        # dot sight
+			_px(img, 34, 26, Color(0.9, 0.3, 0.2))
 		_:
-			_r(img, 6, 26, 58, 34, Color(0.36, 0.37, 0.41))
+			_sh(img, 6, 26, 58, 32, GUN_M)
 
 static func _melee_w(img: Image, id: String) -> void:
 	match id:
-		"knife", "machete":
-			var head := Color(0.62, 0.64, 0.7) if id == "knife" else Color(0.7, 0.72, 0.78)
-			_ln(img, 12, 52, 34, 18, Color(0.35, 0.22, 0.1), 4.0) # grip
-			_ln(img, 32, 20, 52, 10, head, 4.0)
-			_ln(img, 32, 18, 50, 8, head.lightened(0.25), 1.0)
-			_r(img, 28, 20, 34, 26, Color(0.3, 0.3, 0.34))
+		"knife":
+			_ln(img, 13, 51, 25, 39, POLY, 4.0)                    # grip
+			for k in 3:
+				_ln(img, 16 + k * 3, 50 - k * 3, 14 + k * 3, 47 - k * 3, POLY.lightened(0.2), 1.0)
+			_ln(img, 22, 36, 29, 43, GUN_M, 2.0)                   # guard
+			_tri(img, Vector2(26, 37), Vector2(48, 14), Vector2(30, 41), Color(0.66, 0.68, 0.73))   # blade
+			_ln(img, 27, 37, 47, 15, Color(0.86, 0.88, 0.92), 1.0) # edge glint
+			_ln(img, 30, 37, 42, 24, Color(0.45, 0.47, 0.52), 1.0) # fuller
+		"machete":
+			_ln(img, 10, 54, 22, 42, WOOD_M, 4.0)                  # grip
+			_ell(img, 14, 50, 1.0, 1.0, GUN_L)
+			_ell(img, 19, 45, 1.0, 1.0, GUN_L)
+			_ln(img, 20, 39, 26, 45, GUN_D, 2.0)
+			_quad(img, Vector2(23, 40), Vector2(53, 8), Vector2(58, 10), Vector2(27, 45), Color(0.62, 0.63, 0.66))   # long blade
+			_ln(img, 26, 44, 57, 10, Color(0.85, 0.86, 0.88), 1.0)
+			_wear(img, 23, 8, 58, 45, RUSTC, 0.12, 23)
 		"axe":
-			_ln(img, 14, 54, 44, 14, Color(0.4, 0.26, 0.12), 4.0)
-			_tri(img, Vector2(40, 18), Vector2(54, 8), Vector2(50, 26), Color(0.72, 0.18, 0.12))
-			_tri(img, Vector2(38, 24), Vector2(46, 14), Vector2(44, 30), Color(0.8, 0.3, 0.2))
-			_r(img, 38, 16, 42, 30, Color(0.4, 0.4, 0.44))
+			_ln(img, 14, 54, 44, 14, WOOD_M, 4.0)                  # haft
+			_ln(img, 15, 52, 43, 15, WOOD_L, 1.0)
+			_r(img, 16, 46, 20, 50, TAPE)                         # grip tape
+			_quad(img, Vector2(38, 14), Vector2(52, 6), Vector2(57, 22), Vector2(44, 26), Color(0.42, 0.42, 0.45))   # head
+			_ln(img, 52, 6, 57, 22, Color(0.82, 0.83, 0.86), 1.0)  # honed edge
+			_quad(img, Vector2(38, 14), Vector2(44, 12), Vector2(46, 22), Vector2(42, 26), Color(0.62, 0.17, 0.11))   # red paint
+			_wear(img, 38, 6, 57, 26, RUSTC, 0.12, 29)
 		"sledge":
-			_ln(img, 12, 54, 42, 16, Color(0.4, 0.26, 0.12), 4.0)
-			_rrect(img, 34, 8, 54, 22, 2, Color(0.5, 0.51, 0.55))
-			_r(img, 35, 9, 53, 11, Color(0.65, 0.66, 0.7))
-			_r(img, 34, 19, 54, 22, Color(0.3, 0.3, 0.34))
+			_ln(img, 12, 54, 42, 16, WOOD_M, 4.0)
+			_ln(img, 13, 52, 41, 17, WOOD_L, 1.0)
+			_r(img, 14, 47, 19, 52, TAPE)
+			_rrect(img, 32, 8, 56, 23, 2, GUN_M)                  # head
+			_r(img, 33, 9, 55, 10, GUN_L)
+			_r(img, 32, 20, 56, 23, GUN_D)
+			_r(img, 32, 8, 34, 23, GUN_D)                         # struck faces
+			_r(img, 54, 8, 56, 23, GUN_D)
+			_wear(img, 32, 8, 56, 23, RUSTC, 0.1, 31)
 		"bat":
-			_ln(img, 12, 54, 48, 12, Color(0.5, 0.34, 0.16), 5.0)
-			_ln(img, 44, 15, 48, 11, Color(0.42, 0.27, 0.12), 7.0)
-			_ln(img, 42, 18, 46, 14, Color(0.6, 0.42, 0.2), 1.0)
-			for k in 2:
-				_ln(img, 20 + k * 3, 46 - k * 3, 24 + k * 3, 44 - k * 3, Color(0.7, 0.7, 0.74), 1.0)
+			_ln(img, 12, 54, 44, 16, WOOD_M, 4.0)
+			_ln(img, 38, 22, 49, 10, WOOD_M, 7.0)                  # barrel end
+			_ln(img, 37, 21, 47, 10, WOOD_L, 1.0)
+			_r(img, 13, 47, 18, 52, TAPE)                         # taped handle
+			for k in 4:                                           # nails driven through
+				var nx := 40 + k * 3
+				var ny := 20 - k * 3
+				_ln(img, nx, ny, nx - 4, ny - 4, GUN_L, 1.0)
+				_ln(img, nx + 2, ny + 2, nx + 6, ny + 6, GUN_L, 1.0)
+			_wear(img, 36, 8, 50, 24, Color(0.45, 0.06, 0.04), 0.1, 37)   # old blood
 		"wrench":
-			_ln(img, 12, 52, 46, 16, STEEL, 4.0)
-			_ell_o(img, 48, 14, 6, 6, STEEL_HI)
-			_r(img, 45, 8, 52, 12, Color(0, 0, 0, 0))
-			_ell_o(img, 15, 50, 5, 5, STEEL)
-			_ln(img, 16, 22, 20, 18, Color(0.7, 0.7, 0.74), 1.0)
+			_ln(img, 14, 52, 42, 22, GUN_M, 4.0)                   # handle
+			_ln(img, 15, 50, 41, 21, GUN_L, 1.0)
+			_ell(img, 14, 51, 3.0, 3.0, GUN_M)                     # hang hole
+			_ell(img, 14, 51, 1.2, 1.2, Color(0, 0, 0, 0))
+			_quad(img, Vector2(38, 20), Vector2(46, 12), Vector2(52, 17), Vector2(44, 26), GUN_M)   # head
+			_r(img, 47, 6, 50, 14, GUN_M)                         # fixed jaw
+			_r(img, 52, 12, 55, 19, GUN_M)                        # sliding jaw
+			_r(img, 40, 19, 44, 21, GUN_D)                        # adjuster worm
+			_wear(img, 14, 6, 55, 52, RUSTC, 0.06, 41)
 		_:
 			_ln(img, 12, 52, 50, 12, WOOD, 4.0)
 
@@ -1048,39 +1516,256 @@ static func _armor_w(img: Image, id: String) -> void:
 			_ln(img, 20, 40, 12, 46, Color(0.28, 0.3, 0.26), 2.0) # straps
 			_ln(img, 44, 40, 52, 46, Color(0.28, 0.3, 0.26), 2.0)
 		"beanie":
-			_ell(img, 32, 34, 14, 12, Color(0.45, 0.32, 0.2))
-			_r(img, 18, 34, 46, 42, Color(0.45, 0.32, 0.2))
-			_r(img, 18, 38, 46, 42, Color(0.55, 0.42, 0.28))
-			_r(img, 18, 34, 46, 36, Color(0.58, 0.45, 0.3))
-			_r(img, 30, 18, 34, 24, Color(0.55, 0.42, 0.28)) # fold knob
+			var kn := Color(0.45, 0.32, 0.2)
+			_ell(img, 32, 34, 14, 12, kn)
+			_ell(img, 28, 30, 8, 7, kn.lightened(0.12))
+			_r(img, 18, 34, 46, 42, kn)
+			for x in range(19, 46, 3):                  # rib knit
+				_ln(img, x, 25, x, 42, kn.darkened(0.2))
+			_r(img, 18, 37, 46, 44, Color(0.55, 0.42, 0.28))
+			_r(img, 18, 37, 46, 37, Color(0.68, 0.54, 0.38))
+			_ell(img, 32, 21, 4, 3, Color(0.6, 0.47, 0.32)) # pompom
+			_wear(img, 18, 20, 46, 44, kn.darkened(0.35), 0.06, 11)
 		"hood":
-			_tri(img, Vector2(18, 48), Vector2(32, 10), Vector2(46, 48), Color(0.25, 0.22, 0.18))
-			_ell(img, 32, 36, 9, 10, Color(0.05, 0.04, 0.03))
-			_tri(img, Vector2(24, 20), Vector2(32, 12), Vector2(40, 20), Color(0.32, 0.28, 0.22))
+			var hc := Color(0.3, 0.27, 0.21)
+			_tri(img, Vector2(16, 52), Vector2(32, 9), Vector2(48, 52), hc)
+			_tri(img, Vector2(32, 9), Vector2(48, 52), Vector2(38, 52), hc.darkened(0.3))
+			_tri(img, Vector2(16, 52), Vector2(32, 9), Vector2(22, 52), hc.lightened(0.15))
+			_ell(img, 32, 36, 9, 11, Color(0.05, 0.04, 0.03))
+			_ell_o(img, 32, 36, 10, 12, hc.lightened(0.25))  # rolled rim of the opening
+			_ln(img, 32, 10, 32, 24, hc.darkened(0.45))       # centre seam
+			_wear(img, 16, 10, 48, 52, hc.darkened(0.4), 0.05, 13)
+		"scrap_helmet":
+			var rs := Color(0.48, 0.3, 0.16)
+			_ell(img, 32, 32, 16, 15, rs)
+			_r(img, 16, 32, 48, 44, rs)
+			_ell(img, 27, 26, 7, 6, rs.lightened(0.2))
+			_r(img, 40, 24, 47, 44, rs.darkened(0.25))
+			_r(img, 14, 42, 50, 46, Color(0.36, 0.34, 0.3))    # welded brim strip
+			_r(img, 14, 42, 50, 42, Color(0.55, 0.52, 0.46))
+			_r(img, 20, 33, 44, 37, Color(0.08, 0.07, 0.06))   # visor slit
+			_ln(img, 32, 18, 32, 32, Color(0.3, 0.2, 0.12), 2.0) # weld seam
+			for p in [[19, 44], [26, 44], [38, 44], [45, 44], [30, 21], [34, 27]]:
+				_px(img, int(p[0]), int(p[1]), Color(0.72, 0.68, 0.58))
+			_wear(img, 16, 16, 48, 46, Color(0.62, 0.36, 0.14), 0.1, 17)
+			_wear(img, 16, 16, 48, 46, Color(0.28, 0.16, 0.08), 0.07, 19)
+		"military_helmet":
+			var od := Color(0.33, 0.36, 0.22)
+			_ell(img, 32, 33, 18, 16, od)
+			_r(img, 12, 38, 52, 42, od.darkened(0.2))         # flared brim
+			_ell(img, 26, 26, 8, 6, od.lightened(0.18))
+			_ell(img, 42, 34, 6, 7, od.darkened(0.22))
+			for k in 5:                                       # net cover
+				_ln(img, 16 + k * 7, 20, 22 + k * 6, 38, od.darkened(0.35))
+			_ln(img, 16, 28, 48, 28, od.darkened(0.35))
+			_r(img, 26, 24, 38, 27, Color(0.2, 0.2, 0.16))    # goggle band
+			_ln(img, 16, 42, 22, 52, Color(0.2, 0.18, 0.12), 2.0) # chin strap
+			_ln(img, 48, 42, 42, 52, Color(0.2, 0.18, 0.12), 2.0)
+			_wear(img, 12, 16, 52, 42, od.lightened(0.3), 0.04, 23)
+		"jacket":
+			# washed-out, grimy denim: grey-blue, faded at the seams, dirt at the hem
+			_coat(img, Color(0.3, 0.35, 0.42), Color(0.66, 0.52, 0.34), "buttons", 29)
+			# chest pockets with pointed flaps, copper snaps
+			for px in [22, 36]:
+				_r(img, px, 24, px + 5, 31, Color(0.27, 0.32, 0.38))
+				_tri(img, Vector2(px, 23), Vector2(px + 6, 23), Vector2(px + 3, 27), Color(0.37, 0.42, 0.48))
+				_px(img, px + 3, 25, Color(0.62, 0.44, 0.26))
+			_r(img, 18, 49, 46, 52, Color(0.25, 0.29, 0.34))   # waistband
+			_dash(img, 19, 50, 45, 50, Color(0.62, 0.5, 0.33))
+			_wear(img, 18, 14, 46, 30, Color(0.47, 0.5, 0.52), 0.05, 33)     # bleached wear on the chest
+			_wear(img, 9, 40, 55, 52, Color(0.3, 0.25, 0.18), 0.12, 35)      # ground-in dirt round the hem and cuffs
+		"parka":
+			_coat(img, Color(0.38, 0.42, 0.27), Color(0.55, 0.58, 0.4), "zip", 31)
+			for y in [24, 32, 40]:                             # quilting
+				_ln(img, 19, y, 45, y, Color(0.27, 0.3, 0.19))
+				_ln(img, 19, y + 1, 45, y + 1, Color(0.47, 0.52, 0.34))
+			# fur-trimmed hood ruff round the collar
+			for k in 40:
+				var a := PI * (0.95 + float(k) / 40.0 * 1.1)
+				var fx := 32.0 + cos(a) * 11.0
+				var fy := 13.0 + sin(a) * 6.0
+				_ell(img, fx, fy, 2.5, 2.5, Color(0.72, 0.62, 0.46).darkened(_hash(k, 3, 5) * 0.3))
+			_r(img, 23, 42, 28, 47, Color(0.3, 0.33, 0.21))
+			_r(img, 36, 42, 41, 47, Color(0.3, 0.33, 0.21))
+		"leather":
+			_coat(img, Color(0.22, 0.14, 0.1), Color(0.45, 0.32, 0.22), "asym", 37)
+			# road-worn sheen and shoulder studs
+			_ln(img, 21, 16, 21, 46, Color(0.46, 0.34, 0.26))
+			_ln(img, 12, 26, 15, 44, Color(0.42, 0.31, 0.24))
+			for p in [[21, 15], [24, 14], [40, 14], [43, 15]]:
+				_px(img, int(p[0]), int(p[1]), Color(0.82, 0.8, 0.74))
+			_r(img, 18, 47, 46, 49, Color(0.15, 0.1, 0.07))   # belt
+			_r(img, 39, 46, 43, 50, Color(0.7, 0.68, 0.6))
+			_r(img, 40, 47, 42, 49, Color(0.15, 0.1, 0.07))
+		"scrap_armor":
+			_coat(img, Color(0.28, 0.2, 0.14), Color(0.42, 0.32, 0.22), "none", 41, true)
+			# riveted sheet-metal plates strapped over the vest
+			var plates := [[20, 17, 31, 30, Color(0.5, 0.33, 0.18)], [33, 17, 44, 30, Color(0.44, 0.45, 0.42)], [21, 32, 43, 44, Color(0.52, 0.36, 0.2)]]
+			for pl in plates:
+				var pc: Color = pl[4]
+				var x0: int = pl[0]
+				var y0: int = pl[1]
+				var x1: int = pl[2]
+				var y1: int = pl[3]
+				_r(img, x0, y0, x1, y1, pc)
+				_r(img, x0, y0, x1, y0, pc.lightened(0.3))
+				_r(img, x0, y1, x1, y1, pc.darkened(0.45))
+				for c in [Vector2i(x0 + 1, y0 + 2), Vector2i(x1 - 1, y0 + 2), Vector2i(x0 + 1, y1 - 2), Vector2i(x1 - 1, y1 - 2)]:
+					_px(img, c.x, c.y, Color(0.8, 0.76, 0.66))
+			_wear(img, 20, 17, 44, 44, Color(0.62, 0.34, 0.12), 0.1, 43)
+			_ln(img, 18, 37, 46, 37, Color(0.16, 0.11, 0.07), 2.0)    # strap
+		"riot_armor":
+			var pl := Color(0.17, 0.18, 0.2)
+			_coat(img, Color(0.12, 0.12, 0.13), Color(0.3, 0.3, 0.32), "none", 47)
+			_rrect(img, 20, 16, 44, 40, 5, pl)                 # moulded chest plate
+			_rrect(img, 21, 17, 43, 22, 3, pl.lightened(0.25))
+			_r(img, 42, 20, 43, 38, pl.darkened(0.4))
+			_ell(img, 17, 19, 7, 6, pl.lightened(0.1))         # pauldrons
+			_ell(img, 47, 19, 7, 6, pl.darkened(0.1))
+			_ell(img, 15, 17, 3, 2, pl.lightened(0.4))
+			_r(img, 20, 28, 44, 31, Color(0.78, 0.66, 0.18))   # hazard stripe
+			for x in range(21, 44, 4):
+				_ln(img, x, 31, x + 3, 28, Color(0.1, 0.1, 0.1))
+			_rrect(img, 22, 42, 42, 50, 3, pl)                 # groin plate
+			_ln(img, 23, 43, 41, 43, pl.lightened(0.3))
+			_wear(img, 12, 14, 52, 50, Color(0.34, 0.34, 0.36), 0.025, 49)
+		"military_vest":
+			var od := Color(0.36, 0.37, 0.24)
+			_coat(img, Color(0.25, 0.26, 0.18), Color(0.3, 0.31, 0.22), "none", 53, true)
+			_rrect(img, 19, 16, 45, 48, 3, od)
+			_r(img, 19, 16, 45, 17, od.lightened(0.25))
+			_r(img, 44, 18, 45, 48, od.darkened(0.35))
+			for y in range(20, 30, 3):                         # MOLLE webbing
+				_ln(img, 20, y, 44, y, od.darkened(0.3))
+			for k in 3:                                        # mag pouches with flaps
+				var mx := 21 + k * 8
+				_r(img, mx, 31, mx + 6, 44, od.darkened(0.12))
+				_r(img, mx, 31, mx + 6, 33, od.lightened(0.15))
+				_px(img, mx + 3, 34, Color(0.12, 0.12, 0.1))
+				_r(img, mx + 6, 34, mx + 6, 44, od.darkened(0.4))
+			_r(img, 23, 21, 31, 24, Color(0.62, 0.58, 0.44))   # name tape
+			_wear(img, 19, 16, 45, 48, od.darkened(0.4), 0.05, 59)
+		"satchel":
+			var lt := Color(0.46, 0.29, 0.15)
+			_ln(img, 18, 30, 24, 10, lt.darkened(0.3), 3.0)    # shoulder strap arcing up
+			_ln(img, 24, 10, 40, 10, lt.darkened(0.3), 3.0)
+			_ln(img, 40, 10, 46, 30, lt.darkened(0.3), 3.0)
+			_rrect(img, 14, 26, 50, 52, 4, lt)
+			_r(img, 44, 28, 50, 52, lt.darkened(0.3))
+			_r(img, 15, 27, 16, 50, lt.lightened(0.25))
+			_rrect(img, 14, 24, 50, 40, 4, lt.lightened(0.08))  # flap
+			_r(img, 14, 39, 50, 40, lt.darkened(0.45))
+			_dash(img, 17, 37, 47, 37, Color(0.82, 0.68, 0.46))
+			_dash(img, 17, 27, 47, 27, Color(0.82, 0.68, 0.46))
+			_r(img, 29, 34, 35, 44, Color(0.2, 0.13, 0.08))    # buckle strap
+			_r(img, 28, 40, 36, 44, Color(0.7, 0.66, 0.56))
+			_r(img, 30, 41, 34, 43, Color(0.2, 0.13, 0.08))
+			_wear(img, 14, 24, 50, 52, lt.darkened(0.4), 0.07, 61)
+		"hiking_pack":
+			var hp := Color(0.56, 0.32, 0.18)      # sun-faded canvas, not safety orange
+			_rrect(img, 17, 14, 47, 54, 6, hp)
+			_r(img, 41, 16, 47, 52, hp.darkened(0.3))
+			_r(img, 18, 18, 19, 50, hp.lightened(0.25))
+			_rrect(img, 17, 12, 47, 22, 5, hp.darkened(0.12))  # top lid
+			_r(img, 17, 21, 47, 22, hp.darkened(0.45))
+			_ell(img, 32, 9, 15, 4, Color(0.3, 0.42, 0.36))     # bedroll
+			_ln(img, 22, 6, 22, 12, Color(0.15, 0.12, 0.1), 2.0)
+			_ln(img, 42, 6, 42, 12, Color(0.15, 0.12, 0.1), 2.0)
+			_rrect(img, 22, 34, 42, 50, 3, hp.darkened(0.15)) # front pocket
+			_dash(img, 23, 36, 41, 36, Color(0.95, 0.75, 0.5))
+			_ln(img, 24, 22, 24, 34, Color(0.18, 0.16, 0.14), 2.0)  # compression straps
+			_ln(img, 40, 22, 40, 34, Color(0.18, 0.16, 0.14), 2.0)
+			_r(img, 13, 30, 16, 48, Color(0.55, 0.56, 0.58))    # frame rail
+			_wear(img, 17, 12, 47, 54, hp.darkened(0.4), 0.05, 67)
+		"military_pack":
+			var od := Color(0.33, 0.35, 0.22)
+			_rrect(img, 15, 12, 49, 55, 5, od)
+			_r(img, 43, 14, 49, 53, od.darkened(0.3))
+			_r(img, 16, 16, 17, 52, od.lightened(0.25))
+			_rrect(img, 15, 11, 49, 22, 4, od.lightened(0.08))
+			_r(img, 15, 21, 49, 22, od.darkened(0.45))
+			for y in range(26, 36, 3):                         # MOLLE rows
+				_ln(img, 20, y, 44, y, od.darkened(0.3))
+			_rrect(img, 9, 30, 16, 50, 2, od.darkened(0.1))    # side pouches
+			_rrect(img, 48, 30, 55, 50, 2, od.darkened(0.32))
+			_rrect(img, 21, 38, 43, 52, 3, od.darkened(0.12))
+			_r(img, 21, 38, 43, 39, od.lightened(0.15))
+			_r(img, 30, 39, 34, 45, Color(0.12, 0.12, 0.1))     # buckle
+			_r(img, 23, 15, 30, 18, Color(0.62, 0.58, 0.44))
+			_wear(img, 9, 11, 55, 55, od.darkened(0.4), 0.05, 71)
 		_:
 			match slot:
 				"head":
 					_ell(img, 32, 30, 13, 12, Color(0.4, 0.42, 0.38))
 					_r(img, 19, 30, 45, 46, Color(0.36, 0.38, 0.34))
-					_r(img, 22, 34, 28, 44, Color(0.15, 0.16, 0.14)) # visor slit
+					_r(img, 22, 34, 28, 44, Color(0.15, 0.16, 0.14))
 					_r(img, 36, 34, 42, 44, Color(0.15, 0.16, 0.14))
-					_r(img, 19, 30, 45, 32, Color(0.55, 0.57, 0.5))
 				"back":
 					_rrect(img, 16, 16, 48, 52, 6, Color(0.36, 0.33, 0.24))
 					_rrect(img, 20, 20, 44, 40, 4, Color(0.42, 0.39, 0.28))
-					_r(img, 20, 20, 44, 22, Color(0.5, 0.47, 0.34)) # flap
-					_r(img, 24, 24, 30, 36, Color(0.3, 0.27, 0.2))
-					_ln(img, 16, 24, 48, 24, Color(0.25, 0.23, 0.16), 2.0)
-					_r(img, 22, 44, 26, 52, Color(0.3, 0.27, 0.2)) # pocket
-					_r(img, 36, 44, 42, 52, Color(0.3, 0.27, 0.2))
 				_:
-					_rrect(img, 18, 12, 46, 34, 4, Color(0.38, 0.4, 0.36))
-					_r(img, 14, 14, 20, 34, Color(0.32, 0.34, 0.3))
-					_r(img, 44, 14, 50, 34, Color(0.32, 0.34, 0.3))
-					_r(img, 20, 14, 44, 16, Color(0.52, 0.54, 0.48))
-					_ln(img, 30, 12, 30, 34, Color(0.28, 0.3, 0.26), 2.0)
-					_rrect(img, 22, 38, 42, 54, 3, Color(0.34, 0.36, 0.32))
-					_ln(img, 24, 40, 40, 40, Color(0.45, 0.47, 0.42), 1.0)
+					_coat(img, Color(0.4, 0.38, 0.32), Color(0.6, 0.56, 0.46), "zip", 73)
+
+# 1px stitching: every other pixel along a seam.
+static func _dash(img: Image, x0: float, y0: float, x1: float, y1: float, c: Color) -> void:
+	var n := maxi(int(Vector2(x1 - x0, y1 - y0).length()), 1)
+	for i in range(0, n + 1, 2):
+		var f := float(i) / float(n)
+		_px(img, int(lerpf(x0, x1, f)), int(lerpf(y0, y1, f)), c)
+
+# A garment seen from the front, lit from the upper left: sleeves angled off the
+# shoulders (or a vest's arm holes), body with a lit left edge and a shaded right
+# third, collar flaps, a dark neck opening, the front closure (buttons, zip or an
+# off-centre biker zip), cuffs, a hem, contrast stitching down every seam, wear specks.
+static func _coat(img: Image, base: Color, stitch: Color, closure: String, seed: int, sleeveless := false) -> void:
+	var hi := base.lightened(0.22)
+	var lo := base.darkened(0.3)
+	var dk := base.darkened(0.55)
+	if not sleeveless:
+		# sleeves: the far (right) one in shade
+		_quad(img, Vector2(20, 13), Vector2(25, 19), Vector2(17, 48), Vector2(9, 46), base.darkened(0.08))
+		_quad(img, Vector2(44, 13), Vector2(39, 19), Vector2(47, 48), Vector2(55, 46), lo)
+		_ln(img, 19, 14, 9, 45, hi)                                  # rim light up the near sleeve
+		_quad(img, Vector2(9, 43), Vector2(17, 45), Vector2(17, 49), Vector2(9, 47), dk)   # cuffs
+		_quad(img, Vector2(55, 43), Vector2(47, 45), Vector2(47, 49), Vector2(55, 47), dk.darkened(0.2))
+		_ln(img, 23, 19, 15, 44, lo.darkened(0.15))                   # sleeve inner crease
+		_dash(img, 20, 16, 11, 44, stitch)
+		_dash(img, 44, 16, 53, 44, stitch.darkened(0.3))
+	_quad(img, Vector2(19, 12), Vector2(45, 12), Vector2(46, 52), Vector2(18, 52), base)
+	_quad(img, Vector2(37, 12), Vector2(45, 12), Vector2(46, 52), Vector2(38, 52), lo)  # shaded side
+	_ln(img, 19, 13, 18, 51, hi)
+	if sleeveless:
+		_ell(img, 18, 20, 3, 7, Color(0, 0, 0, 0))                   # arm holes cut in
+		_ell(img, 46, 20, 3, 7, Color(0, 0, 0, 0))
+	_r(img, 18, 50, 46, 52, dk)                                       # hem
+	_dash(img, 19, 49, 45, 49, stitch)
+	# neck opening and collar flaps
+	_ell(img, 32, 12, 6, 4, Color(0.06, 0.05, 0.04))
+	_tri(img, Vector2(25, 10), Vector2(32, 13), Vector2(28, 21), hi)
+	_tri(img, Vector2(39, 10), Vector2(32, 13), Vector2(36, 21), base.darkened(0.12))
+	_ln(img, 25, 10, 28, 21, dk)
+	_ln(img, 39, 10, 36, 21, dk)
+	match closure:
+		"buttons":
+			_ln(img, 32, 16, 32, 49, dk)
+			for y in range(19, 48, 7):
+				_px(img, 33, y, Color(0.8, 0.52, 0.26))
+				_px(img, 34, y, Color(0.55, 0.32, 0.14))
+			_dash(img, 30, 17, 30, 48, stitch)
+		"zip":
+			_ln(img, 32, 16, 32, 50, Color(0.12, 0.12, 0.12))
+			for y in range(17, 50, 2):
+				_px(img, 31 + (y % 4) / 2, y, Color(0.62, 0.62, 0.6))
+			_r(img, 31, 20, 33, 22, Color(0.78, 0.78, 0.74))           # pull
+		"asym":
+			_ln(img, 36, 14, 28, 50, Color(0.08, 0.06, 0.05), 2.0)
+			for k in 9:
+				var y := 16 + k * 4
+				_px(img, int(lerpf(36.0, 28.0, float(y - 14) / 36.0)) + 1, y, Color(0.75, 0.74, 0.7))
+			_r(img, 34, 18, 36, 21, Color(0.85, 0.84, 0.8))
+			_tri(img, Vector2(25, 10), Vector2(36, 14), Vector2(24, 26), hi)   # wide lapel
+	_wear(img, 9, 10, 55, 52, dk, 0.045, seed)
+	_wear(img, 9, 10, 55, 52, hi, 0.012, seed + 1)
 
 static func _ammo(img: Image, id: String) -> void:
 	var brass := Color(0.85, 0.68, 0.25)

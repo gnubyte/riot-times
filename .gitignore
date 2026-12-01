@@ -6,3 +6,6 @@ build/
 
 # Local safety copy of v1 (also the first commit in history)
 _backup_v1/
+
+# Raw ElevenLabs takes (tools/gen_sfx.py cache; re-processing source, not shipped)
+tools/.sfx_raw/

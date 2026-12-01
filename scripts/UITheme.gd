@@ -8,7 +8,7 @@ var settings := {
 	"window_mode": "windowed",     # windowed | borderless | fullscreen
 	"resolution": "",               # "WxH" or "" = desktop
 	"vsync": true,
-	"fps_target": 0,               # 0 = unlocked, else 60/75/90/120
+	"fps_target": 0,               # 0 = unlocked, -1 = match the display, else 60/75/90/120
 	"res_scale": 1.0,              # 3D render scale 0.5..1.0
 	"quality": "high",             # low | medium | high (shadows/particles/AA)
 	"mouse_sens": 1.0,
@@ -76,6 +76,17 @@ func set_fps_target(fps: int) -> void:
 	_apply_perf()
 	save_settings()
 
+# The real frame cap: -1 follows the monitor's refresh rate (144 Hz panels get 144).
+func fps_cap() -> int:
+	var t := int(settings.fps_target)
+	if t < 0:
+		return display_hz()
+	return maxi(0, t)
+
+func display_hz() -> int:
+	var hz := DisplayServer.screen_get_refresh_rate()
+	return int(round(hz)) if hz > 1.0 else 60
+
 func set_res_scale(v: float) -> void:
 	settings.res_scale = clampf(v, 0.5, 1.0)
 	_apply_perf()
@@ -87,7 +98,7 @@ func set_quality(q: String) -> void:
 	save_settings()
 
 func _apply_perf() -> void:
-	Engine.max_fps = maxi(0, int(settings.fps_target))
+	Engine.max_fps = fps_cap()
 	var root := get_tree().root if is_inside_tree() else null
 	if root == null:
 		return
@@ -108,7 +119,9 @@ func _apply_perf() -> void:
 			root.msaa_3d = Viewport.MSAA_DISABLED
 			root.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 		_:
-			root.msaa_3d = Viewport.MSAA_2X
+			# No MSAA: in Godot 4.7 it turns the sculpted monster heads' tiny features into NaN
+			# samples, which glow and SSAO smear into a white square over the head. SMAA covers edges.
+			root.msaa_3d = Viewport.MSAA_DISABLED
 			root.screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
 
 func available_resolutions() -> Array[String]:
@@ -165,186 +178,244 @@ func load_settings() -> void:
 				settings[k] = data[k]
 
 # ---------- theme ----------
+# One scavenger identity for every menu: scrapyard-steel chrome painted by UIArt,
+# Impact / Bahnschrift faces from WastelandArt (system fonts, no files shipped),
+# bone text, toxic green as the only accent, amber for warnings, dried red for danger.
+const BONE := Color(0.92, 0.87, 0.76)
+const DIM := Color(0.66, 0.62, 0.54)
+const FAINT := Color(0.47, 0.45, 0.4)
+const TOX := Color(0.62, 0.97, 0.3)
+const AMBER := Color(0.98, 0.72, 0.2)
+const RED := Color(0.9, 0.27, 0.17)
+
+func _tex_box(tex: Texture2D, margin: int, cm_x := 12.0, cm_y := 8.0) -> StyleBoxTexture:
+	var s := StyleBoxTexture.new()
+	s.texture = tex
+	for side: int in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
+		s.set_texture_margin(side, margin)
+	s.content_margin_left = cm_x
+	s.content_margin_right = cm_x
+	s.content_margin_top = cm_y
+	s.content_margin_bottom = cm_y
+	return s
+
 func _build_theme() -> Theme:
 	var t := Theme.new()
-	# smooth text: anti-aliased every pixel, quarter-pixel subpixel positioning, kerning
-	var f := ThemeDB.fallback_font
-	if f is FontFile:
-		var ff := f as FontFile
-		ff.antialiasing = 1 # FONT_ANTIALIASING_EVERY_PIXEL
-		ff.hinting = 2     # FONT_HINTING_NORMAL
-		ff.subpixel_positioning = 2 # SUBPIXEL_POSITIONING_ONE_QUARTER
-	t.default_font = ThemeDB.fallback_font
+	t.default_font = WastelandArt.font_body()
 	t.default_font_size = 17
-	t.set_color("font_color", "Label", Color(0.88, 0.85, 0.78))
-	t.set_color("font_shadow_color", "Label", Color(0, 0, 0, 0.55))
+	t.set_color("font_color", "Label", BONE)
+	t.set_color("font_shadow_color", "Label", Color(0, 0, 0, 0.6))
 	t.set_constant("shadow_offset_x", "Label", 1)
 	t.set_constant("shadow_offset_y", "Label", 1)
 	t.set_font_size("font_size", "Label", 17)
 
-	# BUTTON — beveled riveted plates from UIArt
-	var sbt := func(state: int, cm := Vector2(18, 11)) -> StyleBoxTexture:
-		var s := StyleBoxTexture.new()
-		s.texture = UIArt.button_texture(state)
-		for side: int in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-			s.set_texture_margin(side, 16)
-		s.content_margin_left = cm.x
-		s.content_margin_right = cm.x
-		s.content_margin_top = cm.y
-		s.content_margin_bottom = cm.y
+	# BUTTON — clipped steel plates with a toxic indicator line
+	var sbt := func(state: int) -> StyleBoxTexture:
+		var s := _tex_box(UIArt.button_texture(state), 18, 20.0, 9.0)
+		s.content_margin_bottom = 11.0   # the indicator line owns the bottom edge
 		return s
-	var sb: StyleBoxTexture = sbt.call(0)
-	t.set_stylebox("normal", "Button", sb)
+	t.set_stylebox("normal", "Button", sbt.call(0))
 	t.set_stylebox("hover", "Button", sbt.call(1))
 	var sbp: StyleBoxTexture = sbt.call(2)
-	sbp.content_margin_top = 13 # content rides 1px lower when pressed in
+	sbp.content_margin_top = 11
+	sbp.content_margin_bottom = 9
 	t.set_stylebox("pressed", "Button", sbp)
+	t.set_stylebox("hover_pressed", "Button", sbp)
 	t.set_stylebox("disabled", "Button", sbt.call(3))
-	var focus: StyleBoxTexture = sbt.call(4)
-	focus.expand_margin_left = 3
-	focus.expand_margin_right = 3
-	focus.expand_margin_top = 3
-	focus.expand_margin_bottom = 3
+	var focus := _tex_box(UIArt.button_texture(4), 22, 20.0, 9.0)
+	focus.set_expand_margin_all(4)
 	t.set_stylebox("focus", "Button", focus)
-	t.set_color("font_color", "Button", Color(0.95, 0.9, 0.8))
-	t.set_color("font_hover_color", "Button", Color(1, 0.95, 0.7))
-	t.set_color("font_focus_color", "Button", Color(1, 0.97, 0.8))
-	t.set_color("font_pressed_color", "Button", Color(1, 1, 0.85))
-	t.set_color("font_disabled_color", "Button", Color(0.5, 0.47, 0.44))
-	t.set_color("font_shadow_color", "Button", Color(0, 0, 0, 0.6))
-	t.set_constant("shadow_offset_x", "Button", 1)
-	t.set_constant("shadow_offset_y", "Button", 1)
-	t.set_font_size("font_size", "Button", 18)
+	t.set_font("font", "Button", WastelandArt.font_header())
+	t.set_font_size("font_size", "Button", 19)
+	t.set_color("font_color", "Button", BONE)
+	t.set_color("font_hover_color", "Button", Color(1.0, 0.97, 0.86))
+	t.set_color("font_focus_color", "Button", Color(0.9, 1.0, 0.74))
+	t.set_color("font_pressed_color", "Button", TOX)
+	t.set_color("font_hover_pressed_color", "Button", TOX)
+	t.set_color("font_disabled_color", "Button", Color(0.42, 0.41, 0.37))
+	t.set_color("font_outline_color", "Button", Color(0.02, 0.02, 0.015, 0.85))
+	t.set_constant("outline_size", "Button", 4)
+	t.set_color("icon_normal_color", "Button", Color(1, 1, 1))
+	t.set_constant("h_separation", "Button", 10)
+	for cls in ["OptionButton", "MenuButton"]:
+		for st in ["normal", "hover", "pressed", "disabled", "focus"]:
+			t.set_stylebox(st, cls, t.get_stylebox(st, "Button"))
+		t.set_font("font", cls, WastelandArt.font_header())
+		t.set_font_size("font_size", cls, 18)
+		t.set_color("font_color", cls, BONE)
+		t.set_color("font_hover_color", cls, Color(1.0, 0.97, 0.86))
+		t.set_color("font_focus_color", cls, Color(0.9, 1.0, 0.74))
+		t.set_color("font_pressed_color", cls, TOX)
 
-	# PANEL — riveted plate
-	var panel := StyleBoxTexture.new()
-	panel.texture = UIArt.plate_texture()
-	for side: int in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-		panel.set_texture_margin(side, 20)
-	panel.content_margin_left = 22
-	panel.content_margin_right = 22
-	panel.content_margin_top = 18
-	panel.content_margin_bottom = 18
+	# PANEL — riveted plate (hero panels swap this for the shader plate, see UIKit.plate)
+	var panel := _tex_box(UIArt.plate_texture(), 40, 26.0, 22.0)
 	t.set_stylebox("panel", "PanelContainer", panel)
+	t.set_stylebox("panel", "Panel", panel)
 
-	# dark inset well (lists, readouts) — also exposed for menus
-	sb_inset = StyleBoxTexture.new()
-	sb_inset.texture = UIArt.inset_texture()
-	for side: int in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-		sb_inset.set_texture_margin(side, 8)
-	sb_inset.content_margin_left = 12
-	sb_inset.content_margin_right = 12
-	sb_inset.content_margin_top = 8
-	sb_inset.content_margin_bottom = 8
+	# dark recessed well (lists, readouts) — also exposed for menus
+	sb_inset = _tex_box(UIArt.inset_texture(), 10, 12.0, 8.0)
 
-	# slim amber header strip with hairline
-	sb_header = StyleBoxFlat.new()
-	sb_header.bg_color = Color(0.13, 0.15, 0.126, 0.9)
-	sb_header.border_color = Color(0.555, 0.951, 0.224, 0.7)
-	sb_header.set_border_width_all(0)
-	sb_header.border_width_bottom = 2
-	sb_header.content_margin_left = 12
-	sb_header.content_margin_right = 12
-	sb_header.content_margin_top = 4
-	sb_header.content_margin_bottom = 5
+	# section label: a strip of masking tape (dark ink goes on top of it)
+	sb_header = _tex_box(UIArt.tape_texture(), 12, 18.0, 3.0)
+	(sb_header as StyleBoxTexture).set_texture_margin(SIDE_TOP, 6)
+	(sb_header as StyleBoxTexture).set_texture_margin(SIDE_BOTTOM, 8)
+	sb_header.content_margin_top = 3
+	sb_header.content_margin_bottom = 6
+	# small embossed label-maker tag
+	sb_tag = _tex_box(UIArt.label_texture(), 4, 7.0, 1.0)
+	sb_tag.content_margin_bottom = 2
+	# keycap for input hints
+	sb_key = _tex_box(UIArt.keycap_texture(), 8, 8.0, 1.0)
+	sb_key.content_margin_bottom = 6
 
-	# PROGRESS
-	var bg := StyleBoxTexture.new()
-	bg.texture = UIArt.inset_texture()
-	bg.modulate_color = Color(0.9, 0.85, 0.8)
-	for side: int in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-		bg.set_texture_margin(side, 6)
+	# PROGRESS — sludge in a recessed gauge
+	var bg := _tex_box(UIArt.inset_texture(), 6, 0.0, 0.0)
 	t.set_stylebox("background", "ProgressBar", bg)
-	var fill := StyleBoxFlat.new()
-	fill.bg_color = Color(0.488, 0.921, 0.154)
-	fill.border_width_top = 1
-	fill.border_color = Color(0.651, 0.97, 0.385)
-	fill.set_corner_radius_all(3)
+	var fill := StyleBoxTexture.new()
+	fill.texture = UIArt.sludge_fill_texture()
+	fill.set_texture_margin(SIDE_TOP, 2)
+	fill.set_texture_margin(SIDE_BOTTOM, 2)
+	fill.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE_FIT
+	fill.set_expand_margin_all(-2)              # the sludge sits inside the gauge lip
 	t.set_stylebox("fill", "ProgressBar", fill)
 
-	# LINE EDIT — inset well
-	var le := sb_inset.duplicate()
+	# LINE EDIT — inset well, toxic lip when focused
+	var le: StyleBoxTexture = sb_inset.duplicate()
+	le.content_margin_left = 14
+	le.content_margin_right = 14
 	t.set_stylebox("normal", "LineEdit", le)
-	var lef := sb_inset.duplicate()
-	lef.modulate_color = Color(1.5, 1.35, 1.1)
+	var lef := StyleBoxFlat.new()
+	lef.bg_color = Color(0, 0, 0, 0)
+	lef.border_color = TOX
+	lef.set_border_width_all(2)
+	lef.shadow_color = Color(TOX.r, TOX.g, TOX.b, 0.22)
+	lef.shadow_size = 6
 	t.set_stylebox("focus", "LineEdit", lef)
-	t.set_color("font_color", "LineEdit", Color(0.95, 0.9, 0.8))
+	t.set_color("font_color", "LineEdit", BONE)
+	t.set_color("caret_color", "LineEdit", TOX)
+	t.set_color("selection_color", "LineEdit", Color(TOX.r, TOX.g, TOX.b, 0.35))
 
-	# HSLIDER
-	var grab_area := StyleBoxFlat.new()
-	grab_area.bg_color = Color(0.444, 0.825, 0.154)
-	grab_area.set_corner_radius_all(5)
-	grab_area.set_content_margin_all(6)
-	t.set_stylebox("grabber_area", "HSlider", grab_area)
-	var grab_area_hl := grab_area.duplicate()
-	grab_area_hl.bg_color = Color(0.555, 0.951, 0.224)
-	t.set_stylebox("grabber_area_highlight", "HSlider", grab_area_hl)
-	var slot := sb_inset.duplicate()
-	slot.content_margin_left = 4
-	slot.content_margin_right = 4
-	slot.content_margin_top = 4
-	slot.content_margin_bottom = 4
+	# HSLIDER — groove, sludge fill, steel knob
+	var slot: StyleBoxTexture = _tex_box(UIArt.inset_texture(), 6, 0.0, 5.0)
 	t.set_stylebox("slider", "HSlider", slot)
-	var gg := StyleBoxFlat.new()
-	gg.bg_color = Color(0.95, 0.9, 0.8)
-	gg.set_corner_radius_all(9)
-	gg.set_content_margin_all(10)
-	t.set_stylebox("grabber", "HSlider", gg)
-	var gg_hl := gg.duplicate()
-	gg_hl.bg_color = Color(0.629, 0.97, 0.35)
-	t.set_stylebox("grabber_highlight", "HSlider", gg_hl)
+	# the filled part of a slider is the same sludge as the gauges
+	var grab_area: StyleBoxTexture = fill.duplicate()
+	grab_area.modulate_color = Color(0.86, 0.86, 0.86)
+	t.set_stylebox("grabber_area", "HSlider", grab_area)
+	var grab_area_hl: StyleBoxTexture = fill.duplicate()
+	t.set_stylebox("grabber_area_highlight", "HSlider", grab_area_hl)
+	t.set_icon("grabber", "HSlider", UIArt.grabber_texture(false))
+	t.set_icon("grabber_highlight", "HSlider", UIArt.grabber_texture(true))
+	t.set_icon("grabber_disabled", "HSlider", UIArt.grabber_texture(false))
 	t.set_constant("center_grabber", "HSlider", 1)
+	t.set_constant("grabber_offset", "HSlider", 0)
 
-	# CHECKBOX
-	t.set_color("checkbox_color", "CheckBox", Color(0.518, 0.873, 0.21))
-	t.set_font_size("font_size", "CheckBox", 17)
+	# CHECKBOX — lamp in a socket
+	for cls in ["CheckBox", "CheckButton"]:
+		t.set_icon("checked", cls, UIArt.check_texture(true))
+		t.set_icon("unchecked", cls, UIArt.check_texture(false))
+		t.set_icon("checked_disabled", cls, UIArt.check_texture(true))
+		t.set_icon("unchecked_disabled", cls, UIArt.check_texture(false))
+		t.set_font("font", cls, WastelandArt.font_body())
+		t.set_font_size("font_size", cls, 17)
+		t.set_color("font_color", cls, BONE)
+		t.set_color("font_hover_color", cls, Color(1.0, 0.97, 0.86))
+		t.set_color("font_pressed_color", cls, BONE)
+		t.set_color("font_focus_color", cls, Color(0.9, 1.0, 0.74))
+		t.set_constant("h_separation", cls, 10)
+		var cb_n := StyleBoxEmpty.new()
+		cb_n.content_margin_left = 6
+		cb_n.content_margin_right = 12
+		cb_n.content_margin_top = 5
+		cb_n.content_margin_bottom = 5
+		for st in ["normal", "pressed", "hover", "hover_pressed", "disabled"]:
+			t.set_stylebox(st, cls, cb_n)
+		var cb_f := StyleBoxFlat.new()
+		cb_f.bg_color = Color(TOX.r, TOX.g, TOX.b, 0.07)
+		cb_f.border_color = Color(TOX.r, TOX.g, TOX.b, 0.9)
+		cb_f.set_border_width_all(2)
+		t.set_stylebox("focus", cls, cb_f)
 
-	# SCROLLBARS
+	# SCROLLBARS — a worn track with a steel slug
 	var sbg := StyleBoxFlat.new()
-	sbg.bg_color = Color(0.08, 0.07, 0.06, 0.7)
-	sbg.set_corner_radius_all(4)
-	t.set_stylebox("scroll", "HScrollbar", sbg)
-	t.set_stylebox("scroll", "VScrollbar", sbg)
+	sbg.bg_color = Color(0.03, 0.03, 0.027, 0.85)
+	sbg.border_color = Color(0.0, 0.0, 0.0, 0.6)
+	sbg.border_width_left = 1
+	sbg.content_margin_left = 5
+	sbg.content_margin_right = 5
+	t.set_stylebox("scroll", "VScrollBar", sbg)
+	t.set_stylebox("scroll", "HScrollBar", sbg)
 	var sbgr := StyleBoxFlat.new()
-	sbgr.bg_color = Color(0.278, 0.376, 0.196, 0.85)
-	sbgr.set_corner_radius_all(4)
-	sbgr.set_content_margin_all(2)
-	t.set_stylebox("grabber", "HScrollbar", sbgr)
-	t.set_stylebox("grabber", "VScrollbar", sbgr)
-	var sbgr_h := sbgr.duplicate()
-	sbgr_h.bg_color = Color(0.555, 0.951, 0.224, 0.95)
-	t.set_stylebox("grabber_highlight", "HScrollbar", sbgr_h)
-	t.set_stylebox("grabber_highlight", "VScrollbar", sbgr_h)
+	sbgr.bg_color = Color(0.3, 0.3, 0.27)
+	sbgr.border_color = Color(0.55, 0.54, 0.47)
+	sbgr.border_width_top = 1
+	sbgr.border_width_left = 1
+	t.set_stylebox("grabber", "VScrollBar", sbgr)
+	t.set_stylebox("grabber", "HScrollBar", sbgr)
+	var sbgr_h: StyleBoxFlat = sbgr.duplicate()
+	sbgr_h.bg_color = Color(0.45, 0.72, 0.22)
+	sbgr_h.border_color = Color(0.75, 1.0, 0.5)
+	t.set_stylebox("grabber_highlight", "VScrollBar", sbgr_h)
+	t.set_stylebox("grabber_highlight", "HScrollBar", sbgr_h)
+	t.set_stylebox("grabber_pressed", "VScrollBar", sbgr_h)
+	t.set_stylebox("grabber_pressed", "HScrollBar", sbgr_h)
 
-	# LIST ROWS — flat, no rivets: dense lists read as a manifest, not a wall of bolts
+	# SEPARATORS — a scored groove
+	var sep := StyleBoxLine.new()
+	sep.color = Color(0.0, 0.0, 0.0, 0.7)
+	sep.thickness = 2
+	sep.grow_begin = 0
+	sep.grow_end = 0
+	t.set_stylebox("separator", "HSeparator", sep)
+	t.set_constant("separation", "HSeparator", 6)
+
+	# POPUPS / TOOLTIPS
+	var pop := _tex_box(UIArt.plate_texture(), 40, 10.0, 10.0)
+	t.set_stylebox("panel", "PopupMenu", pop)
+	var pop_h := StyleBoxFlat.new()
+	pop_h.bg_color = Color(TOX.r, TOX.g, TOX.b, 0.16)
+	pop_h.border_color = TOX
+	pop_h.border_width_left = 3
+	t.set_stylebox("hover", "PopupMenu", pop_h)
+	t.set_font("font", "PopupMenu", WastelandArt.font_header())
+	t.set_font_size("font_size", "PopupMenu", 17)
+	t.set_color("font_color", "PopupMenu", BONE)
+	t.set_color("font_hover_color", "PopupMenu", Color(0.9, 1.0, 0.74))
+	t.set_constant("v_separation", "PopupMenu", 8)
+	var tip := StyleBoxFlat.new()
+	tip.bg_color = Color(0.05, 0.05, 0.045, 0.97)
+	tip.border_color = Color(0.5, 0.48, 0.4)
+	tip.set_border_width_all(1)
+	tip.border_width_left = 4
+	tip.set_content_margin_all(8)
+	tip.content_margin_left = 12
+	t.set_stylebox("panel", "TooltipPanel", tip)
+	t.set_color("font_color", "TooltipLabel", BONE)
+	t.set_font_size("font_size", "TooltipLabel", 15)
+
+	# LIST ROWS — slim manifest strips (menus put these on their row buttons)
 	sb_row = {}
-	var row := StyleBoxFlat.new()
-	row.bg_color = Color(0.088, 0.102, 0.086, 0.85)
-	row.border_color = Color(0.214, 0.246, 0.207, 0.7)
-	row.set_border_width_all(1)
-	row.set_corner_radius_all(3)
-	row.content_margin_left = 10
-	row.content_margin_right = 10
-	row.content_margin_top = 6
-	row.content_margin_bottom = 6
-	sb_row["normal"] = row
-	var row_h := row.duplicate()
-	row_h.bg_color = Color(0.152, 0.175, 0.147, 0.95)
-	row_h.border_color = Color(0.555, 0.951, 0.224, 0.9)
-	sb_row["hover"] = row_h
-	var row_p := row.duplicate()
-	row_p.bg_color = Color(0.06, 0.07, 0.059, 0.95)
-	row_p.border_color = Color(0.629, 0.97, 0.315, 0.9)
-	sb_row["pressed"] = row_p
-	sb_row["disabled"] = row
-	var row_f := row.duplicate()
-	row_f.bg_color = Color(0.133, 0.153, 0.129, 0.95)
-	row_f.border_color = Color(0.636, 0.97, 0.35, 1.0)
-	row_f.set_border_width_all(2)
+	sb_row["normal"] = _tex_box(UIArt.row_texture(0), 6, 14.0, 6.0)
+	sb_row["hover"] = _tex_box(UIArt.row_texture(1), 6, 14.0, 6.0)
+	sb_row["pressed"] = _tex_box(UIArt.row_texture(2), 6, 14.0, 6.0)
+	var row_d: StyleBoxTexture = _tex_box(UIArt.row_texture(0), 6, 14.0, 6.0)
+	row_d.modulate_color = Color(0.7, 0.7, 0.7, 0.6)
+	sb_row["disabled"] = row_d
+	var row_f := _tex_box(UIArt.row_texture(3), 9, 14.0, 6.0)
+	row_f.set_expand_margin_all(3)
 	sb_row["focus"] = row_f
+
+	# TABS
+	sb_tab = {}
+	sb_tab["off"] = _tex_box(UIArt.tab_texture(false), 14, 22.0, 9.0)
+	sb_tab["hover"] = _tex_box(UIArt.tab_texture(false, true), 14, 22.0, 9.0)
+	sb_tab["on"] = _tex_box(UIArt.tab_texture(true), 14, 22.0, 9.0)
 	return t
 
 # Shared extra styleboxes built with the theme (menus pick these up).
-var sb_inset: StyleBox
+var sb_inset: StyleBoxTexture
 var sb_header: StyleBox
+var sb_tag: StyleBoxTexture
+var sb_key: StyleBoxTexture
 var sb_row: Dictionary
+var sb_tab: Dictionary

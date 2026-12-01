@@ -1,4 +1,4 @@
-extends Node
+﻿extends Node
 # Item database: weapon classes with handling stats, melee, armor, consumables, cures,
 # materials. Weapons/armor are rolled INSTANCES with rarity, level and perks
 # (Borderlands-style), stackables are plain {id, count} entries.
@@ -141,7 +141,7 @@ const ITEMS := {
 	"antibiotics": {type="med", name="Antibiotics", weight=0.05, value=40, stack=10, cure="poison", rot_slow=15.0, use_time=0.8, desc="Cures food poisoning and slows the Rot."},
 	"rad_flush": {type="med", name="Rad-Flush", weight=0.2, value=45, stack=6, rads=-60.0, use_time=1.2, desc="Flushes radiation. Tastes like a battery."},
 	# cures
-	"antiviral": {type="cure", name="Antiviral Shot", weight=0.05, value=180, stack=4, cure="rot", use_time=1.0, desc="Stops the Rot before it takes you."},
+	"antiviral": {type="cure", name="Antiviral Shot", weight=0.05, value=60, stack=4, cure="rot", use_time=1.0, desc="Stops the Rot before it takes you."},
 	"lazarus": {type="cure", name="Lazarus Serum", weight=0.1, value=600, stack=2, cure="rot_turned", use_time=2.0, desc="Black-site miracle. Brings the Hollow back to life."},
 	"silverleaf_tincture": {type="cure", name="Silverleaf Tincture", weight=0.1, value=260, stack=4, cure="wolf", use_time=1.5, desc="Bitter silver tonic. Burns the wolf out of your blood."},
 	"sanguine_serum": {type="cure", name="Sanguine Serum", weight=0.1, value=320, stack=4, cure="vampire", use_time=1.5, desc="Restores mortal blood. The sun stops hurting."},
@@ -163,6 +163,11 @@ const ITEMS := {
 	"gold_ring": {type="valuable", name="Gold Ring", weight=0.02, value=60, stack=20, desc="Somebody loved somebody."},
 	"old_watch": {type="valuable", name="Pocket Watch", weight=0.1, value=45, stack=10, desc="Stopped at 9:41."},
 	"vinyl": {type="valuable", name="Vinyl Record", weight=0.3, value=30, stack=10, desc="'Songs for the End Times'."},
+	# trophies: what a hunter brings home. Mags pays well for them (THE HUNT counts the sale).
+	"trophy_tusk": {type="valuable", name="Boar Tusks", weight=0.6, value=70, stack=10, trophy=true, desc="A matched pair, yellow and chipped. Mags hangs them over the counter."},
+	"trophy_antler": {type="valuable", name="Deer Antlers", weight=0.8, value=80, stack=10, trophy=true, desc="A clean rack. Proof there is still something out there worth eating."},
+	"trophy_pelt": {type="valuable", name="Wolf Pelt", weight=1.5, value=160, stack=5, trophy=true, desc="Grey, heavy, and it still smells of the thing that wore it."},
+	"trophy_splittusk": {type="valuable", name="Split-Tusk's Jaw", weight=1.2, value=180, stack=1, desc="Old Split-Tusk ran the east road for years. Not any more. (A keepsake, or 90 shards: it is not one of the Pinewood trophies.)"},
 	"shards": {type="currency", name="Glowshards", weight=0.0, value=1, stack=999999, desc="Irradiated glass slivers. The wasteland trusts what glows."},
 	# lore / quest
 	"note_g9": {type="note", name="Specimen G-9 File", weight=0.0, value=0, stack=1, desc="BLACK SITE HALBERD — G-9 'THE GAUNT'. Blind. Hearing acute beyond measure. Speed on all fours exceeds 40 km/h. Containment holds only while the facility stays SILENT. Do not run. Do not fire. Do not scream."},
@@ -202,11 +207,11 @@ const AMMO_PACK := {"ammo_9mm": [18, 40], "ammo_44": [6, 14], "ammo_556": [20, 4
 const ARMOR_WARM := ["beanie", "parka", "jacket", "hood"]
 
 const TABLES := {
-	"crate": [["@food", 1, 2, 0.45], ["@drink", 1, 1, 0.35], ["@ammo", 1, 1, 0.45], ["scrap", 1, 4, 0.4], ["@med", 1, 1, 0.25], ["@melee", 1, 1, 0.07], ["@weapon", 1, 1, 0.06], ["shards", 4, 18, 0.5]],
+	"crate": [["@food", 1, 2, 0.45], ["@drink", 1, 1, 0.35], ["@ammo", 1, 1, 0.45], ["scrap", 1, 4, 0.4], ["@med", 1, 1, 0.25], ["@melee", 1, 1, 0.07], ["@weapon", 1, 1, 0.08], ["@armor", 1, 1, 0.07], ["shards", 4, 18, 0.5]],
 	"locker": [["@armor", 1, 1, 0.3], ["@ammo", 1, 2, 0.45], ["@med", 1, 1, 0.3], ["@weapon", 1, 1, 0.12], ["cloth", 1, 3, 0.3], ["@backpack", 1, 1, 0.08], ["shards", 5, 25, 0.5]],
 	"fridge": [["@food", 1, 3, 0.75], ["@drink", 1, 2, 0.6], ["raw_meat", 1, 2, 0.2]],
-	"dumpster": [["scrap", 1, 5, 0.6], ["cloth", 1, 3, 0.4], ["@food", 1, 1, 0.2], ["@drink", 1, 1, 0.2], ["@melee", 1, 1, 0.1], ["@valuable", 1, 1, 0.15], ["campfire_kit", 1, 1, 0.08]],
-	"car_trunk": [["fuel_can", 1, 1, 0.3], ["scrap", 1, 4, 0.5], ["@ammo", 1, 1, 0.3], ["@throwable", 1, 1, 0.15], ["@weapon", 1, 1, 0.05], ["@valuable", 1, 1, 0.2]],
+	"dumpster": [["scrap", 1, 5, 0.6], ["cloth", 1, 3, 0.4], ["@food", 1, 1, 0.2], ["@drink", 1, 1, 0.2], ["@melee", 1, 1, 0.1], ["@armor", 1, 1, 0.06], ["@valuable", 1, 1, 0.15], ["campfire_kit", 1, 1, 0.08]],
+	"car_trunk": [["fuel_can", 1, 1, 0.3], ["scrap", 1, 4, 0.5], ["@ammo", 1, 1, 0.3], ["@throwable", 1, 1, 0.15], ["@weapon", 1, 1, 0.06], ["@armor", 1, 1, 0.06], ["@valuable", 1, 1, 0.2]],
 	"weapons": [["@weapon", 1, 2, 0.9], ["@ammo", 2, 3, 0.95], ["@throwable", 1, 2, 0.35], ["weapon_parts", 1, 3, 0.4], ["@melee", 1, 1, 0.2]],
 	"military": [["@weapon", 1, 1, 0.75], ["@ammo", 2, 3, 0.95], ["@throwable", 1, 2, 0.5], ["@armor", 1, 1, 0.3], ["mre", 1, 2, 0.45], ["@med", 1, 2, 0.45], ["weapon_parts", 1, 4, 0.5]],
 	"pharmacy": [["@med", 2, 4, 0.95], ["antibiotics", 1, 2, 0.4], ["antiviral", 1, 1, 0.12], ["rad_flush", 1, 1, 0.3], ["blood_pack", 1, 1, 0.12]],
@@ -400,6 +405,109 @@ func _roll_entry(id: String, n: int, level: int, luck: float, owned_ammo: Array)
 				return [{"id": _weighted(POOLS[id]), "count": 1}]
 			return [{"id": id, "count": n}]
 
+# ---------------- the rising floor ----------------
+# Containers have a pity timer, kept per survivor (`state` is GameData.stats["pity"]): however the
+# dice fall, the 5th container of a life holds a piece of Uncommon-or-better gear and one around
+# the 15th-19th holds a Rare, and after that the floor keeps coming round (every 7th and every
+# ~20th container that went by without one). Call once per container opened, with what it rolled;
+# returns the extra gear to add (usually nothing). can_pay false: the container counts but is not
+# one a gun would be lying in.
+const PITY_FIRST_UNCOMMON := 4      # containers without one before the first guaranteed Uncommon
+const PITY_UNCOMMON := 6
+const PITY_FIRST_RARE := 14         # (+0..4)
+const PITY_RARE := 19
+func pity_roll(state: Dictionary, rolled: Array, level: int, luck := 0.0, can_pay := true) -> Array:
+	var best := -1
+	for e: Dictionary in rolled:
+		if is_unique(String(e.get("id", ""))):
+			best = maxi(best, int(e.get("rarity", 0)))
+	var out := []
+	var u := int(state.get("u", 0)) + 1
+	var r := int(state.get("r", 0)) + 1
+	if not state.has("r_at"):
+		state["r_at"] = PITY_FIRST_RARE + randi() % 5
+	var u_at := PITY_UNCOMMON if state.get("had_u", false) else PITY_FIRST_UNCOMMON
+	var lvl := clampi(level, 1, 30)
+	if not can_pay:
+		pass      # a fridge or a till: it counts, the next real container pays
+	elif best < 2 and r > int(state.r_at):
+		var g := roll_gear(lvl, roll_rarity(lvl, luck, 2))
+		out.append(g)
+		best = int(g.rarity)
+	elif best < 1 and u > u_at:
+		var g2 := roll_gear(lvl, 1)
+		out.append(g2)
+		best = 1
+	if best >= 1:
+		u = 0
+		state["had_u"] = true
+	if best >= 2:
+		r = 0
+		state["r_at"] = PITY_RARE + randi() % 4
+	state["u"] = u
+	state["r"] = r
+	return out
+
+# A piece of gear of a given rarity: a gun, something to wear, a pack or something to swing.
+func roll_gear(level: int, rarity: int) -> Dictionary:
+	var k := randf()
+	if k < 0.4:
+		return roll_weapon("", level, rarity)
+	if k < 0.75:
+		return roll_armor("", level, rarity)
+	if k < 0.87:
+		return roll_armor("hiking_pack" if level >= 4 and randf() < 0.5 else "satchel", level, rarity)
+	return roll_melee("", level, rarity)
+
+# How good a rolled piece is next to another of its kind, whatever its class: rarity x level.
+func quality(e: Dictionary) -> float:
+	var r := clampi(int(e.get("rarity", 0)), 0, 4)
+	return float(RARITY_DMG[r]) * (1.0 + 0.07 * (int(e.get("level", 1)) - 1))
+
+# The one number a piece of gear is compared on inside its slot: sustained damage for a gun,
+# damage per swing for melee, armor for clothes, carry for a pack.
+func power(e: Dictionary) -> float:
+	var id := String(e.get("id", ""))
+	match item_type(id):
+		"weapon":
+			var s := weapon_stats(e)
+			return float(s.dmg) * int(s.pellets) * minf(float(s.rpm), 600.0) / 60.0
+		"melee":
+			return float(melee_stats(e).dmg)
+		"armor":
+			var a := armor_stats(e)
+			return float(a.get("carry", 0.0)) if String(ARMOR[id].slot) == "back" else float(a.get("armor", 0.0)) + float(a.get("warmth", 0.0)) * 0.15
+	return 0.0
+
+# What Mags asks for a thing. Stacks are priced by the stack (a pack of rounds is not one round);
+# a "deal" is one of the two step-ups she keeps within reach of a survivor's last pay-out.
+func buy_price(e: Dictionary, level := 1) -> int:
+	var id := String(e.get("id", ""))
+	if e.get("free", false):
+		return 0
+	if is_unique(id):
+		var v := float(value_of(e))
+		if e.get("deal", false):
+			return clampi(int(v * 0.7), 40, 85 + 30 * level)
+		return maxi(1, int(v * 1.1))
+	var n := int(e.get("count", 1))
+	var unit := float(get_def(id).get("value", 1))
+	if item_type(id) == "ammo":
+		return maxi(15, int(unit * n * 0.45))
+	return maxi(1, int(unit * n * 1.5))
+
+# ... and what she pays: half value for goods, a quarter for loose rounds.
+func sell_price(e: Dictionary, n := 1) -> int:
+	var id := String(e.get("id", ""))
+	if is_unique(id):
+		var v := maxi(1, int(value_of(e) * 0.5))
+		# (a piece bought off her own shelf never sells back for more than half of what was paid)
+		return mini(v, maxi(1, int(e.paid) / 2)) if e.has("paid") else v
+	var unit := float(get_def(id).get("value", 1))
+	if item_type(id) == "ammo":
+		return maxi(1, int(unit * n * 0.25))
+	return maxi(1, int(unit * 0.5)) * n
+
 # ---------------- resolved stats ----------------
 func weapon_stats(e: Dictionary) -> Dictionary:
 	var id: String = e.get("id", "pistol")
@@ -518,6 +626,55 @@ func icon(e) -> Texture2D:
 	var id: String = e if e is String else String(e.get("id", ""))
 	if icon_cache.has(id):
 		return icon_cache[id]
-	var tex := IconArt.icon(id)
+	var tex: Texture2D = _trophy_icon(id) if id.begins_with("trophy_") else IconArt.icon(id)
 	icon_cache[id] = tex
 	return tex
+
+# The big spec-sheet picture of a thing (IconArt.hero, or the trophy painted below).
+func hero(id: String) -> Texture2D:
+	return icon(id) if id.begins_with("trophy_") else IconArt.hero(id)
+
+# Trophies are painted here with IconArt's brushes (same plate, outline and drop shadow).
+func _trophy_icon(id: String) -> Texture2D:
+	var raw := Image.create(IconArt.S, IconArt.S, false, Image.FORMAT_RGBA8)
+	raw.fill(Color(0, 0, 0, 0))
+	var bone := Color(0.9, 0.84, 0.66)
+	var bone_d := Color(0.62, 0.55, 0.4)
+	match id:
+		"trophy_antler":
+			for sx: float in [-1.0, 1.0]:
+				var x0: float = 32.0 + sx * 3.0
+				IconArt._ln(raw, x0, 50, 32.0 + sx * 10.0, 30, bone, 3.0)
+				IconArt._ln(raw, 32.0 + sx * 10.0, 30, 32.0 + sx * 17.0, 14, bone, 2.5)
+				IconArt._ln(raw, 32.0 + sx * 8.0, 36, 32.0 + sx * 19.0, 30, bone, 2.0)
+				IconArt._ln(raw, 32.0 + sx * 12.0, 26, 32.0 + sx * 6.0, 15, bone, 2.0)
+				IconArt._ln(raw, 32.0 + sx * 15.0, 19, 32.0 + sx * 22.0, 20, bone_d, 2.0)
+			IconArt._ell(raw, 32, 51, 6, 4, Color(0.42, 0.3, 0.2))
+		"trophy_pelt":
+			IconArt._ell(raw, 32, 34, 15, 12, Color(0.46, 0.45, 0.44))
+			IconArt._ell(raw, 32, 18, 6, 6, Color(0.5, 0.49, 0.48))
+			for c: Vector2 in [Vector2(15, 22), Vector2(49, 22), Vector2(15, 48), Vector2(49, 48)]:
+				IconArt._ln(raw, 32.0 + (c.x - 32.0) * 0.5, 34.0 + (c.y - 34.0) * 0.5, c.x, c.y, Color(0.42, 0.41, 0.4), 4.0)
+			IconArt._ln(raw, 32, 22, 32, 46, Color(0.28, 0.27, 0.27), 3.0)
+			IconArt._ln(raw, 26, 28, 26, 42, Color(0.36, 0.35, 0.35), 1.5)
+			IconArt._ln(raw, 38, 28, 38, 42, Color(0.36, 0.35, 0.35), 1.5)
+		_:
+			# a pair of tusks (the jaw of Old Split-Tusk has one of them cracked through)
+			for sx: float in [-1.0, 1.0]:
+				IconArt._ln(raw, 32.0 + sx * 5.0, 50, 32.0 + sx * 13.0, 38, bone, 5.0)
+				IconArt._ln(raw, 32.0 + sx * 13.0, 38, 32.0 + sx * 15.0, 25, bone, 4.0)
+				IconArt._ln(raw, 32.0 + sx * 15.0, 25, 32.0 + sx * 11.0, 14, bone, 2.5)
+				IconArt._ln(raw, 32.0 + sx * 11.0, 40, 32.0 + sx * 13.0, 27, bone_d, 1.5)
+			IconArt._ell(raw, 32, 51, 10, 4, Color(0.4, 0.26, 0.2))
+			if id == "trophy_splittusk":
+				IconArt._ln(raw, 44, 34, 49, 28, Color(0.2, 0.14, 0.1), 1.5)
+				IconArt._ln(raw, 46, 31, 43, 26, Color(0.2, 0.14, 0.1), 1.5)
+				IconArt._ell(raw, 32, 51, 10, 4, Color(0.5, 0.16, 0.12))
+	IconArt._outline(raw, Color(0.05, 0.04, 0.03))
+	var img := Image.create(IconArt.S, IconArt.S, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	IconArt._backplate(img)
+	IconArt._silhouette(img, raw, 2, 3, Color(0, 0, 0, 0.45))
+	img.blend_rect(raw, Rect2i(Vector2i.ZERO, Vector2i(IconArt.S, IconArt.S)), Vector2i.ZERO)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)

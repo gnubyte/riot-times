@@ -16,6 +16,30 @@ static func pop_in(c: Control, delay := 0.0, dur := 0.22) -> void:
 	t.tween_property(c, "scale", Vector2.ONE, dur)
 	t.parallel().tween_property(c, "modulate:a", 1.0, dur * 0.7)
 
+# A heavy plate arriving: a touch oversized, settles with no bounce.
+static func slam_in(c: Control, dur := 0.2) -> void:
+	if c == null or not c.is_inside_tree():
+		return
+	c.pivot_offset = c.size * 0.5
+	c.scale = Vector2(1.045, 1.045)
+	c.modulate.a = 0.0
+	var t := c.create_tween().set_parallel(true)
+	t.tween_property(c, "scale", Vector2.ONE, dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.tween_property(c, "modulate:a", 1.0, dur * 0.7)
+
+# Staggered fade-in of a container's children. No scaling, so it is safe on
+# controls that animate their own scale (slab buttons).
+static func cascade_fade(box: Node, step := 0.04, cap := 14) -> void:
+	var i := 0
+	for c in box.get_children():
+		if c is Control:
+			var ctl := c as Control
+			ctl.modulate.a = 0.0
+			var t := ctl.create_tween()
+			t.tween_interval(mini(i, cap) * step)
+			t.tween_property(ctl, "modulate:a", 1.0, 0.16).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+			i += 1
+
 # Staggered reveal of a container's children (cap so long lists stay snappy).
 static func cascade(box: Node, step := 0.03, cap := 14) -> void:
 	var i := 0

@@ -3,17 +3,20 @@ extends CanvasLayer
 # sky with lightning, three layers of ruined skyline with flickering windows and
 # smoke plumes, a glowing waste lake, a lone survivor on a rubble ridge, falling
 # ash, hazard tape, grain) plus a rusted pipe gauge that fills with bubbling
-# sludge and a spinning radiation trefoil. Text on top: stenciled title, themed
-# stage names that follow the real build progress, and survival notes typed out
-# on a rusted plate. API used by Main: new(), set_progress(v), finish_and_free().
+# sludge and a spinning radiation trefoil. On top: the title screen's hanging sign
+# (one logo lockup everywhere), themed stage names that follow the real build
+# progress, and survival notes typed out on a rusted plate. It also starts the
+# weapon-render bake (IconArt) once the prototypes are warm.
+# API used by Main: new(), set_progress(v), finish_and_free().
 
 class_name LoadingScreen
+
+const SIGN_SZ := Vector2(700, 330)
 
 var root: Control
 var art: ColorRect
 var mat: ShaderMaterial
-var title: Label
-var subtitle: Label
+var sign: Control
 var stage: Label
 var pct: Label
 var note_plate: RustPlate
@@ -28,6 +31,7 @@ var _note_t := 0.0
 var _note_i := 0
 var _tips: Array = []
 var _last_size := Vector2.ZERO
+var _bake_started := false
 
 const STAGES := [
 	[0.06, "SCORCHING THE EARTH"],
@@ -84,22 +88,23 @@ func _ready() -> void:
 	art.material = mat
 	root.add_child(art)
 
-	title = _label(Color(0.62, 0.98, 0.28), 8)
-	title.text = "RIOT TIMES"
-	title.add_theme_color_override("font_shadow_color", Color(0.35, 0.9, 0.1, 0.35))
-	title.add_theme_constant_override("shadow_offset_x", 0)
-	title.add_theme_constant_override("shadow_offset_y", 0)
-	title.add_theme_constant_override("shadow_outline_size", 22)
-	subtitle = _label(Color(0.78, 0.82, 0.62), 4)
-	subtitle.text = "SURVIVE THE DEAD  ·  LOOT THE RUINS  ·  ONE LIFE"
-	stage = _label(Color(0.82, 0.95, 0.6), 5)
+	# the same welded sign the title screen hangs, so the logo is one lockup everywhere;
+	# here it hangs over the vista on its chains with a slow sway, its glow gone toxic
+	var s := TitleScreen.make_sign("RIOT TIMES", "SURVIVE THE DEAD  ·  LOOT THE RUINS  ·  ONE LIFE", SIGN_SZ, 128)
+	sign = s.root
+	root.add_child(sign)
+	(sign.get_child(0) as CanvasItem).self_modulate = Color(0.5, 1.6, 0.6)
+	stage = _label(Color(0.86, 0.97, 0.64), 5)
+	stage.add_theme_font_override("font", WastelandArt.font_header())
 	stage.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	pct = _label(Color(0.62, 0.98, 0.28), 5)
+	pct = _label(Color(0.66, 0.98, 0.3), 6)
+	pct.add_theme_font_override("font", WastelandArt.font_display())
 	pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 
-	note_plate = RustPlate.new(Vector2(600, 120), Rect2(), 0.0, 0.6)
+	note_plate = RustPlate.new(Vector2(600, 120), Rect2(), 0.0, 0.0)
 	root.add_child(note_plate)
-	note_head = _label(Color(0.86, 0.68, 0.16), 4)
+	note_head = _label(Color(0.95, 0.74, 0.2), 4)
+	note_head.add_theme_font_override("font", WastelandArt.font_header())
 	note_head.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	note = _label(Color(0.86, 0.88, 0.76), 4)
 	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -126,18 +131,16 @@ func _layout() -> void:
 	var h := vs.y
 	var cx := vs.x * 0.5
 	mat.set_shader_parameter("res", vs)
-	title.add_theme_font_size_override("font_size", int(h * 0.105))
-	title.position = Vector2(cx - h * 0.8, h * 0.06)
-	title.size = Vector2(h * 1.6, h * 0.14)
-	subtitle.add_theme_font_size_override("font_size", int(h * 0.022))
-	subtitle.position = Vector2(cx - h * 0.8, h * 0.19)
-	subtitle.size = Vector2(h * 1.6, h * 0.04)
+	# the sign spans ~0.6 of the screen height and hangs from just above the top edge
+	var ss := h * 0.62 / SIGN_SZ.x
+	sign.scale = Vector2(ss, ss)
+	sign.position = Vector2(cx - SIGN_SZ.x * ss * 0.5, -h * 0.02)
 	# gauge sits at y 0.885 (shader), spans +-0.36h around centre
 	stage.add_theme_font_size_override("font_size", int(h * 0.024))
 	stage.position = Vector2(cx - h * 0.33, h * 0.815)
 	stage.size = Vector2(h * 0.5, h * 0.04)
-	pct.add_theme_font_size_override("font_size", int(h * 0.028))
-	pct.position = Vector2(cx + h * 0.1, h * 0.81)
+	pct.add_theme_font_size_override("font_size", int(h * 0.034))
+	pct.position = Vector2(cx + h * 0.1, h * 0.803)
 	pct.size = Vector2(h * 0.26, h * 0.04)
 	var pw := minf(h * 0.82, vs.x - 40.0)
 	note_plate.set_plate_size(Vector2(pw, h * 0.135))
@@ -158,14 +161,19 @@ func _next_note() -> void:
 
 func set_progress(v: float) -> void:
 	target = clampf(v, 0.0, 1.0)
+	# once the weapon prototypes are warm (Main's 0.25 stage), shoot the menu / HUD renders
+	if v >= 0.25 and not _bake_started:
+		_bake_started = true
+		IconArt.bake_weapons(get_tree())
 
 func _process(delta: float) -> void:
 	if mat == null:
 		return
 	if get_viewport().get_visible_rect().size != _last_size:
 		_layout()
-	shown = lerpf(shown, target, clampf(delta * 6.0, 0.0, 1.0))
+	shown = lerpf(shown, target, 1.0 - exp(-delta * 6.0))
 	mat.set_shader_parameter("progress", shown)
+	sign.rotation = sin(Time.get_ticks_msec() * 0.0007) * 0.012
 	pct.text = "%d%%" % int(round(shown * 100.0))
 	for s in STAGES:
 		if shown < float(s[0]):
